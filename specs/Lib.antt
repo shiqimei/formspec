@@ -1,0 +1,8 @@
+from std.Bool use Bool, cond, false, true
+from std.Path use refl, ◌≡◌
+
+abbrev pub admitted : Bool → Bool → Bool
+admitted suggested assumed = cond suggested assumed true
+
+pub pending_is_excluded : admitted true false ≡ false
+pending_is_excluded = refl

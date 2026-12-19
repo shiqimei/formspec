@@ -1,0 +1,3 @@
+fact collision_checks: checks_passed | The collision build passed its checks.
+fact collision_waiver: emergency_waiver | The collision build has an emergency waiver.
+fact collision_freeze: deployment_freeze | A deployment freeze is in effect for the collision build.

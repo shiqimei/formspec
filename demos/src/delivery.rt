@@ -1,0 +1,11 @@
+#![dialect(Rattle)]
+
+ghost { use Rattle.decisions.specs.Bindings as policy };
+
+#[total]
+pub fn free_delivery(domestic: bool, plus: bool, subtotal_cents: u32) -> (bool, bool)
+    ensures { result ≡ policy.free_delivery domestic plus subtotal_cents }
+{
+    let free = domestic && (plus || subtotal_cents >= 5_000);
+    (free, !free)
+}

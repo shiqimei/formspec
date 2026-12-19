@@ -1,0 +1,11 @@
+input reviewer_approval
+input emergency_waiver
+input checks_passed
+input deployment_freeze
+
+rule reviewer_authorizes: reviewer_approval -> authorized | A reviewer approval authorizes a release.
+rule waiver_authorizes: emergency_waiver -> authorized | An emergency waiver authorizes a release.
+rule allow_release: authorized & checks_passed -> may_deploy | A release with authorization and passing checks may go live.
+rule freeze_blocks_release: deployment_freeze -> !may_deploy | A deployment freeze forbids going live.
+
+ask may_deploy

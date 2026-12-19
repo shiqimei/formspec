@@ -1,0 +1,3 @@
+fact disputed_payment: paid | The payment service confirmed payment for order 42.
+fact disputed_warehouse: !shipped | In the disputed snapshot the warehouse reports that order 42 has not shipped.
+fact disputed_carrier: shipped | In the disputed snapshot the carrier confirms pickup of order 42.

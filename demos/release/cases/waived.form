@@ -1,0 +1,2 @@
+fact waived_checks: checks_passed | The waived build passed its checks.
+fact waived_release: emergency_waiver | The release manager issued an emergency waiver for the waived build.

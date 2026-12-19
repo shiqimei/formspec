@@ -1,0 +1,16 @@
+#![dialect(Rattle)]
+
+ghost { use Rattle.decisions.specs.Bindings as policy };
+
+#[total]
+pub fn may_deploy(
+    approved: bool,
+    waiver: bool,
+    checks_passed: bool,
+    frozen: bool,
+) -> (bool, bool)
+    ensures { result ≡ policy.may_deploy approved waiver checks_passed frozen }
+{
+    let authorized = approved || waiver;
+    (authorized && checks_passed, frozen)
+}

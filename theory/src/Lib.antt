@@ -1,0 +1,24 @@
+abbrev pub Entails : (Model : Type 1) → (Model → Type 0) → Type 1
+Entails Model claim = (world : Model) → claim world
+
+abbrev pub supported : Type 1 → Type 1 → Type 1
+supported positive negative = positive × (negative → ⊥)
+
+abbrev pub opposed : Type 1 → Type 1 → Type 1
+opposed positive negative = (positive → ⊥) × negative
+
+abbrev pub unknown : Type 1 → Type 1 → Type 1
+unknown positive negative = (positive → ⊥) × (negative → ⊥)
+
+abbrev pub conflict : Type 1 → Type 1 → Type 1
+conflict positive negative = positive × negative
+
+pub counterexample : (Model : Type 1) (claim : Model → Type 0) (world : Model)
+    → (claim world → ⊥)
+    → Entails Model claim
+    → ⊥
+counterexample Model claim world refute derive = refute (derive world)
+
+pub incompatible :
+    (positive negative : Type 1) → supported positive negative → opposed positive negative → ⊥
+incompatible positive negative support opposition = opposition.0 support.0

@@ -1,0 +1,192 @@
+use crate::kernel;
+
+#[derive(PartialEq)]
+pub struct Literal {
+    pub name: String,
+    pub negative: bool,
+}
+
+fn identifier(text: &str) -> Result<String, String> {
+    if !text.as_bytes().first().is_some_and(|byte| byte.is_ascii_alphabetic())
+        || !text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return Err(format!("expected an identifier, found '{text}'"));
+    }
+    Ok(text.to_string())
+}
+
+impl Literal {
+    fn parse(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        let name = identifier(text.strip_prefix('!').unwrap_or(text))?;
+        Ok(Self { name, negative: text.starts_with('!') })
+    }
+
+    pub fn text(&self) -> String {
+        if self.negative { format!("!{}", self.name) } else { self.name.clone() }
+    }
+}
+
+pub struct Clause {
+    pub id: String,
+    pub premises: Vec<Literal>,
+    pub conclusion: Literal,
+    pub source: String,
+    pub suggested: bool,
+}
+
+impl Clause {
+    fn parse(line: &str) -> Result<Self, String> {
+        let (statement, source) = line.split_once('|').ok_or("expected '| source text'")?;
+        if source.trim().is_empty() {
+            return Err("source text cannot be empty".to_string());
+        }
+        let (header, body) = statement.split_once(':').ok_or("expected 'kind id: statement'")?;
+        let mut words = header.split_whitespace();
+        let kind = words.next().unwrap_or("");
+        let id = identifier(words.next().unwrap_or(""))?;
+        if words.next().is_some() || !matches!(kind, "fact" | "rule" | "suggest") {
+            return Err("expected 'fact', 'rule' or 'suggest' followed by one id".to_string());
+        }
+        let mut premises = Vec::new();
+        let conclusion = match body.split_once("->") {
+            Some((inputs, output)) => {
+                if kind == "fact" {
+                    return Err("facts cannot have premises".to_string());
+                }
+                for input in inputs.split('&') {
+                    premises.push(Literal::parse(input)?);
+                }
+                Literal::parse(output)?
+            }
+            None => {
+                if kind == "rule" {
+                    return Err("a rule needs 'premises -> conclusion'".to_string());
+                }
+                Literal::parse(body)?
+            }
+        };
+        Ok(Self {
+            id,
+            premises,
+            conclusion,
+            source: source.trim().to_string(),
+            suggested: kind == "suggest",
+        })
+    }
+
+    pub fn formula(&self) -> String {
+        if self.premises.is_empty() {
+            return self.conclusion.text();
+        }
+        let inputs: Vec<String> = self.premises.iter().map(|input| input.text()).collect();
+        format!("{} -> {}", inputs.join(" & "), self.conclusion.text())
+    }
+}
+
+#[derive(Default)]
+pub struct Knowledge {
+    pub inputs: Vec<Literal>,
+    pub clauses: Vec<Clause>,
+    pub queries: Vec<String>,
+}
+
+impl Knowledge {
+    pub fn read(&mut self, path: &str, text: &str) -> Result<(), String> {
+        for (index, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            self.add(line).map_err(|error| format!("{path}:{}: {error}", index + 1))?;
+        }
+        Ok(())
+    }
+
+    fn add(&mut self, line: &str) -> Result<(), String> {
+        if let Some(input) = line.strip_prefix("input ") {
+            let literal = Literal::parse(input)?;
+            if self.inputs.contains(&literal) {
+                return Err(format!("duplicate input '{}'", literal.text()));
+            }
+            self.inputs.push(literal);
+        } else if let Some(query) = line.strip_prefix("ask ") {
+            let name = identifier(query.trim())?;
+            if !self.queries.contains(&name) {
+                self.queries.push(name);
+            }
+        } else {
+            let clause = Clause::parse(line)?;
+            if self.clauses.iter().any(|other| other.id == clause.id) {
+                return Err(format!("duplicate id '{}'", clause.id));
+            }
+            self.clauses.push(clause);
+        }
+        Ok(())
+    }
+
+    pub fn evaluate(&self, assumptions: &[String]) -> Result<Evaluation<'_>, String> {
+        if self.queries.is_empty() {
+            return Err("expected at least one 'ask name'".to_string());
+        }
+        for id in assumptions {
+            if !self.clauses.iter().any(|clause| clause.suggested && clause.id == *id) {
+                return Err(format!("unknown suggestion '{id}'"));
+            }
+        }
+        let mut evaluation = Evaluation {
+            queries: &self.queries,
+            active: Vec::new(),
+            pending: Vec::new(),
+            steps: Vec::new(),
+        };
+        for clause in &self.clauses {
+            if kernel::admitted(clause.suggested, assumptions.contains(&clause.id)) {
+                evaluation.active.push(clause);
+            } else {
+                evaluation.pending.push(clause);
+            }
+        }
+        loop {
+            let previous = evaluation.steps.len();
+            for clause in &evaluation.active {
+                if !evaluation.has(&clause.conclusion)
+                    && clause.premises.iter().all(|input| evaluation.has(input))
+                {
+                    evaluation.steps.push(*clause);
+                }
+            }
+            if evaluation.steps.len() == previous {
+                return Ok(evaluation);
+            }
+        }
+    }
+}
+
+pub struct Evaluation<'a> {
+    pub queries: &'a [String],
+    pub active: Vec<&'a Clause>,
+    pub pending: Vec<&'a Clause>,
+    pub steps: Vec<&'a Clause>,
+}
+
+impl Evaluation<'_> {
+    pub fn evidence(&self, name: &str, negative: bool) -> bool {
+        self.steps.iter().any(|step| {
+            step.conclusion.name == name && step.conclusion.negative == negative
+        })
+    }
+
+    pub fn has(&self, literal: &Literal) -> bool {
+        self.evidence(&literal.name, literal.negative)
+    }
+
+    pub fn status(&self, name: &str) -> &'static str {
+        match (self.evidence(name, false), self.evidence(name, true)) {
+            (true, false) => "supported",
+            (false, true) => "opposed",
+            (true, true) => "conflict",
+            (false, false) => "unknown",
+        }
+    }
+}

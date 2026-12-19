@@ -1,0 +1,26 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+POLICIES = {
+    "Cancellation": "cancellation/policy.form",
+    "Delivery": "delivery/policy.form",
+    "Release": "release/policy.form",
+}
+
+[
+    genrule(
+        name = "compile_" + name,
+        srcs = [
+            "//:formspec",
+            policy,
+        ],
+        outs = ["specs/" + name + ".antt"],
+        cmd = "$(location //:formspec) --emit-contract $@ $(location " + policy + ")",
+    )
+    for name, policy in POLICIES.items()
+]
+
+rattle_binary(
+    name = "decisions",
+    specs = glob(["specs/*.antt"]) + [":compile_" + name for name in POLICIES],
+    deps = ["@rattle//library/std"],
+)

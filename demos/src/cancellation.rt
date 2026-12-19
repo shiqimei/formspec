@@ -1,0 +1,15 @@
+#![dialect(Rattle)]
+
+ghost { use Rattle.decisions.specs.Bindings as policy };
+
+#[total]
+pub fn can_cancel(
+    paid: bool,
+    warehouse_waiting: bool,
+    carrier_pickup: bool,
+    ledger_empty: bool,
+) -> (bool, bool)
+    ensures { result ≡ policy.can_cancel paid warehouse_waiting carrier_pickup ledger_empty }
+{
+    (paid && warehouse_waiting, carrier_pickup)
+}

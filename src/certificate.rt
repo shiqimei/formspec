@@ -1,0 +1,113 @@
+use crate::knowledge::{Clause, Evaluation, Literal};
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
+
+pub(crate) fn field(name: &str, negative: bool) -> String {
+    if negative { format!("neg_{name}") } else { format!("pos_{name}") }
+}
+
+impl Literal {
+    pub(crate) fn field(&self) -> String {
+        field(&self.name, self.negative)
+    }
+}
+
+impl Clause {
+    fn field(&self) -> String {
+        if self.suggested { format!("assume_{}", self.id) } else { format!("given_{}", self.id) }
+    }
+}
+
+impl Evaluation<'_> {
+    fn vocabulary(&self) -> Vec<String> {
+        let mut names = self.queries.to_vec();
+        for clause in &self.active {
+            for literal in clause.premises.iter().chain(std::iter::once(&clause.conclusion)) {
+                if !names.contains(&literal.name) {
+                    names.push(literal.name.clone());
+                }
+            }
+        }
+        names
+    }
+
+    fn model(&self, names: &[String], out: &mut BufWriter<File>) -> io::Result<()> {
+        writeln!(out, "pub record Model : Type 1 where")?;
+        for name in names {
+            writeln!(out, "  pub pos_{name} : Type 0")?;
+            writeln!(out, "  pub neg_{name} : Type 0")?;
+        }
+        for clause in &self.active {
+            let mut signature = String::new();
+            for input in &clause.premises {
+                signature.push_str(&format!("{} → ", input.field()));
+            }
+            writeln!(out, "  pub {} : {signature}{}", clause.field(), clause.conclusion.field())?;
+        }
+        Ok(())
+    }
+
+    fn witness(&self, names: &[String], out: &mut BufWriter<File>) -> io::Result<()> {
+        writeln!(out, "\nabbrev pub witness : Model")?;
+        writeln!(out, "witness = record {{")?;
+        for name in names {
+            for negative in [false, true] {
+                let value = if self.evidence(name, negative) { "Unit {0}" } else { "⊥" };
+                writeln!(out, "  {} = {value};", field(name, negative))?;
+            }
+        }
+        for clause in &self.active {
+            let mut body = String::new();
+            if !clause.premises.is_empty() {
+                body.push_str("λ");
+                for index in 0..clause.premises.len() {
+                    body.push_str(&format!(" input{index}"));
+                }
+                body.push_str(". ");
+            }
+            if self.has(&clause.conclusion) {
+                body.push_str("tt");
+            } else {
+                let blocked = clause.premises.iter().position(|input| !self.has(input)).unwrap();
+                body.push_str(&format!("input{blocked}"));
+            }
+            writeln!(out, "  {} = {body};", clause.field())?;
+        }
+        writeln!(out, "}}")
+    }
+
+    fn proof(&self, name: &str, negative: bool) -> String {
+        let claim = field(name, negative);
+        if self.evidence(name, negative) {
+            format!("derive_{claim}")
+        } else {
+            format!("FormSpec.counterexample Model (λ world. world.{claim}) witness (λ empty. empty)")
+        }
+    }
+
+    pub fn certificate(&self, path: &str) -> io::Result<()> {
+        let mut out = BufWriter::new(File::create(path)?);
+        writeln!(out, "use FormSpec\n")?;
+        let names = self.vocabulary();
+        self.model(&names, &mut out)?;
+        self.witness(&names, &mut out)?;
+        for step in &self.steps {
+            let claim = step.conclusion.field();
+            let mut term = format!("world.{}", step.field());
+            for input in &step.premises {
+                term.push_str(&format!(" (derive_{} world)", input.field()));
+            }
+            writeln!(out, "\npub derive_{claim} : FormSpec.Entails Model (λ world. world.{claim})")?;
+            writeln!(out, "derive_{claim} world = {term}")?;
+        }
+        for name in self.queries {
+            writeln!(out, "\npub answer_{name} : FormSpec.{}", self.status(name))?;
+            writeln!(out, "    (FormSpec.Entails Model (λ world. world.pos_{name}))")?;
+            writeln!(out, "    (FormSpec.Entails Model (λ world. world.neg_{name}))")?;
+            writeln!(out, "answer_{name} =")?;
+            writeln!(out, "    ({},", self.proof(name, false))?;
+            writeln!(out, "     {})", self.proof(name, true))?;
+        }
+        out.flush()
+    }
+}

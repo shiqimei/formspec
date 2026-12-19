@@ -1,0 +1,7 @@
+{
+  "name": "Demos",
+  "src": "build",
+  "mounts": {
+    "FormSpec": "../theory"
+  }
+}

@@ -1,0 +1,8 @@
+#![dialect(Rattle)]
+
+#[total]
+pub fn admitted(suggested: bool, assumed: bool) -> bool
+    ensures { result ≡ specs.admitted suggested assumed }
+{
+    if suggested { assumed } else { true }
+}

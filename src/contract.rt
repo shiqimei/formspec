@@ -1,0 +1,100 @@
+use crate::knowledge::{Knowledge, Literal};
+
+impl Knowledge {
+    fn ordered_claims(&self) -> Result<Vec<&Literal>, String> {
+        let mut heads = Vec::new();
+        for clause in &self.clauses {
+            if clause.suggested || clause.premises.is_empty() {
+                return Err(format!("move '{}' to a case file because contracts only accept rules", clause.id));
+            }
+            if self.inputs.contains(&clause.conclusion) {
+                return Err(format!("'{}' is both an input and a rule conclusion", clause.conclusion.text()));
+            }
+            if !heads.contains(&&clause.conclusion) {
+                heads.push(&clause.conclusion);
+            }
+        }
+        for clause in &self.clauses {
+            for input in &clause.premises {
+                if !self.inputs.contains(input) && !heads.contains(&input) {
+                    return Err(format!("rule '{}' has undeclared input '{}'", clause.id, input.text()));
+                }
+            }
+        }
+        let mut ordered = Vec::new();
+        while ordered.len() < heads.len() {
+            let previous = ordered.len();
+            for &head in &heads {
+                if ordered.contains(&head) {
+                    continue;
+                }
+                let ready = self.clauses.iter()
+                    .filter(|rule| rule.conclusion == *head)
+                    .all(|rule| rule.premises.iter().all(|input| {
+                        self.inputs.contains(input) || ordered.contains(&input)
+                    }));
+                if ready {
+                    ordered.push(head);
+                }
+            }
+            if previous == ordered.len() {
+                return Err("contract rules must be acyclic".to_string());
+            }
+        }
+        Ok(ordered)
+    }
+
+    fn reference(&self, claim: &Literal) -> String {
+        if self.inputs.contains(claim) {
+            format!("inputs.{}", claim.field())
+        } else {
+            format!("derive_{} inputs", claim.field())
+        }
+    }
+
+    fn alternatives(&self, head: &Literal) -> String {
+        let mut choices = Vec::new();
+        for rule in &self.clauses {
+            if rule.conclusion == *head {
+                let conditions: Vec<String> = rule.premises.iter()
+                    .map(|input| self.reference(input))
+                    .collect();
+                choices.push(format!("({})", conditions.join(" && ")));
+            }
+        }
+        choices.join(" || ")
+    }
+
+    pub fn contract(&self) -> Result<String, String> {
+        if self.inputs.is_empty() || self.queries.is_empty() {
+            return Err("a contract needs at least one input and one question".to_string());
+        }
+        let ordered = self.ordered_claims()?;
+        let mut module = String::from("from std.Bool use Bool, false, ◌&&◌, ◌||◌\n\npub record Inputs : Type 0 where\n");
+        for input in &self.inputs {
+            module.push_str(&format!("  pub {} : Bool\n", input.field()));
+        }
+        for head in &ordered {
+            let field = head.field();
+            module.push_str(&format!("\nabbrev pub derive_{field} : Inputs → Bool\n"));
+            module.push_str(&format!("derive_{field} inputs = {}\n", self.alternatives(head)));
+        }
+        for name in &self.queries {
+            let mut signs = Vec::new();
+            for negative in [false, true] {
+                let claim = Literal { name: name.clone(), negative };
+                if self.inputs.contains(&claim) || ordered.contains(&&claim) {
+                    signs.push(self.reference(&claim));
+                } else {
+                    signs.push("false".to_string());
+                }
+            }
+            if signs[0] == "false" && signs[1] == "false" {
+                return Err(format!("unknown contract question '{name}'"));
+            }
+            module.push_str(&format!("\nabbrev pub answer_{name} : Inputs → Bool × Bool\n"));
+            module.push_str(&format!("answer_{name} inputs = ({}, {})\n", signs[0], signs[1]));
+        }
+        Ok(module)
+    }
+}

@@ -1,0 +1,28 @@
+from Prim.Native.Nat use ℕ
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.decisions.specs.Bindings use can_cancel, free_delivery, may_deploy
+from native.Bool use leb, ltb
+from std.Bool use Bool, false, not, true
+from std.Path use refl, ◌≡◌
+
+pub ledger_independence : (paid waiting pickup : Bool)
+    → can_cancel paid waiting pickup true ≡ can_cancel paid waiting pickup false
+ledger_independence paid waiting pickup = refl
+
+pub paid_without_shipping_evidence : can_cancel true false false true ≡ (false, false)
+paid_without_shipping_evidence = refl
+
+pub domestic_nonmember_threshold :
+    (cents : ℕ) → free_delivery true false cents ≡ (leb 5000 cents, ltb cents 5000)
+domestic_nonmember_threshold cents = grind
+
+pub delivery_is_decisive : (domestic plus : Bool) (cents : ℕ)
+    → (free_delivery domestic plus cents).1 ≡ not (free_delivery domestic plus cents).0
+delivery_is_decisive domestic plus cents = grind
+
+pub waiver_still_requires_checks :
+    (approved frozen : Bool) → (may_deploy approved true false frozen).0 ≡ false
+waiver_still_requires_checks approved frozen = grind
+
+pub waiver_during_freeze : (approved : Bool) → may_deploy approved true true true ≡ (true, true)
+waiver_during_freeze approved = grind

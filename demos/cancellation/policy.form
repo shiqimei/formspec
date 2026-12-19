@@ -1,0 +1,9 @@
+input paid
+input !shipped
+input shipped
+input !dispatch_in_ledger
+
+rule cancel_unshipped: paid & !shipped -> can_cancel | Support can cancel a paid order when the warehouse confirms it has not shipped.
+rule block_shipped: shipped -> !can_cancel | A shipment confirmation forbids cancellation.
+
+ask can_cancel

@@ -1,0 +1,7 @@
+{
+  "name": "Scenario",
+  "src": "build",
+  "mounts": {
+    "FormSpec": "theory"
+  }
+}
