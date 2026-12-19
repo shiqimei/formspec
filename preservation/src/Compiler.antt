@@ -1,0 +1,152 @@
+from Prim.Native.String use String, ◌++◌
+from std.Bool use Bool, not, true, ◌&&◌
+from std.Path use fun_ext, subst, ◌≡◌
+from Preservation.Expression use Definitions, Names, Value, bind, done, empty, entry, flag,
+    preservation, read, run, same, validate
+from Preservation.Statement use Interpreter, Schema, Verified
+from Preservation.Source use Book, Module, Parses, Questions, base, call, contract, definitions, evidence,
+    function, is_typed, map_questions, property, query, typed
+from Preservation.Typing use well_typed
+use Preservation.Evidence as Evidence
+use Preservation.Scenario as Scenario
+use FormSpec
+
+abbrev pub Signature : Names → Schema → Type 0
+Signature done _ = Bool
+Signature (bind _ sort rest) schema = (schema sort).carrier → Signature rest schema
+
+abbrev pub Matches : (parameters : Names) (schema : Schema)
+    → (Value → Value) → Signature parameters schema → Type 0
+Matches done _ body actual = flag actual ≡ body empty
+Matches (bind name sort rest) schema body actual =
+    (value : (schema sort).carrier) →
+    Matches rest schema (λ context. body (entry name ((schema sort).pack value) context)) (actual value)
+
+abbrev pub Exports : Module → Schema → Type 0
+Exports base _ = Unit
+Exports (function prior _ params _) schema = Exports prior schema × Signature params schema
+Exports (property prior _ _) schema = Exports prior schema
+
+abbrev pub Contracts : (program : Module) (schema : Schema) → Exports program schema →
+    (Definitions → Interpreter) → Type 0
+Contracts base _ _ _ = Unit
+Contracts (function prior _ params body) schema actual semantics =
+    Contracts prior schema actual.0 semantics × Matches params schema (semantics (definitions prior) body) actual.1
+Contracts (property prior binders body) schema actual semantics =
+    Contracts prior schema actual semantics × Verified binders schema body (semantics (definitions prior))
+
+abbrev pub Answers : Type 0
+Answers = String → Bool × Bool
+
+pub data Output (source : Book) : Type 2 where
+  predicates : (schema : Schema) → Exports (typed source) schema → Output source
+  decision : (schema : Schema) → Exports (typed source) schema → Bool → Output source
+  rules : (Inputs : Type 0) → (Inputs → String → Bool) → (Inputs → Answers) → Output source
+  report : (Model : Type 1) → (Model → Evidence.World {0}) → (String → Scenario.Outcome) → Output source
+
+abbrev pub requested : (source : Book) → Bool → String → Output source → Bool
+requested source _ chosen (predicates _ _) = is_typed source && same chosen ""
+requested source general chosen (decision _ _ _) =
+    is_typed source && not general && not (same chosen "")
+requested source general chosen (rules _ _ _) =
+    not (is_typed source) && general && same chosen "" && not (same (query source) "")
+requested source general _ (report _ _ _) =
+    not (is_typed source) && not general && not (same (query source) "")
+
+pub record Lift (Statement : Type 0) : Type 1 where
+  pub holds : Statement
+
+abbrev pub Derivation : Evidence.Policy → Evidence.World {0} → String → Bool → Type 1
+Derivation policy results claim value =
+    (results claim → value ≡ true) ×
+    ((world : Evidence.World {0}) → Evidence.Closed policy world → value ≡ true → world claim)
+
+abbrev pub Derivations : Evidence.Policy → Evidence.World {0} → Answers → String → Type 1
+Derivations policy results answers name =
+    Derivation policy results name (answers name).0 × Derivation policy results ("!" ++ name) (answers name).1
+
+abbrev pub Exact : Evidence.Policy → Answers → String → Type 1
+Exact policy answers name =
+    Evidence.Exact policy name (answers name).0 × Evidence.Exact policy ("!" ++ name) (answers name).1
+
+pub rules_preservation : (policy : Evidence.Policy) (results : Evidence.World {0}) (answers : Answers)
+    → Evidence.Closed policy results → (name : String)
+    → Derivations policy results answers name → Exact policy answers name
+rules_preservation policy results answers closed name proof =
+    (Evidence.validate policy results name (answers name).0 closed proof.0.0 proof.0.1,
+     Evidence.validate policy results ("!" ++ name) (answers name).1 closed proof.1.0 proof.1.1)
+
+abbrev pub Entails : (Model : Type 1) → (Model → Evidence.World {0}) → String → Type 1
+Entails Model project name = FormSpec.Entails Model (λ model. project model name)
+
+abbrev pub Report : Evidence.Policy → (Model : Type 1) → (Model → Evidence.World {0})
+    → (String → Scenario.Outcome) → String → Type 1
+Report policy Model project outcome name =
+    Evidence.Equivalent (Evidence.Follows policy name) (Entails Model project name) ×
+    Evidence.Equivalent (Evidence.Follows policy ("!" ++ name)) (Entails Model project ("!" ++ name)) ×
+    Scenario.denotes (outcome name) (Entails Model project name) (Entails Model project ("!" ++ name))
+
+abbrev pub Result : Evidence.Policy → (String → Scenario.Outcome) → String → Type 1
+Result policy outcome name = Scenario.denotes (outcome name)
+    (Evidence.Follows policy name) (Evidence.Follows policy ("!" ++ name))
+
+pub report_preservation : (policy : Evidence.Policy) (Model : Type 1) (project : Model → Evidence.World {0})
+    (outcome : String → Scenario.Outcome) (name : String)
+    → Report policy Model project outcome name → Result policy outcome name
+report_preservation policy Model project outcome name proof =
+    Scenario.transfer (outcome name) proof.0 proof.1 proof.2
+
+abbrev pub Checked : (source : Book) → String → Evidence.Keys → Output source → Type 1
+Checked source _ _ (predicates schema actual) =
+    Lift ((well_typed source ≡ true) × Contracts (typed source) schema actual run)
+Checked source chosen selected (decision schema actual answer) =
+    Lift ((well_typed source ≡ true) × Contracts (typed source) schema actual run ×
+      (flag answer ≡ run (definitions (typed source)) (call source chosen) empty) ×
+      (Scenario.agrees source chosen selected (Scenario.decision answer) ≡ true))
+Checked source _ _ (rules Inputs values answers) =
+    (results : Inputs → Evidence.World {0}) ×
+    ((inputs : Inputs) → Evidence.Closed (contract source (values inputs)) (results inputs)) ×
+    ((inputs : Inputs) → Questions source
+      (Derivations (contract source (values inputs)) (results inputs) (answers inputs)))
+Checked source chosen selected (report Model project outcome) =
+    Questions source (Report (evidence source chosen selected) Model project outcome) ×
+    (Scenario.agrees source chosen selected (outcome (Scenario.primary source)) ≡ true)
+
+abbrev pub Meaning : (source : Book) → String → Evidence.Keys → Output source → Type 1
+Meaning source _ _ (predicates schema actual) =
+    Lift ((well_typed source ≡ true) × Contracts (typed source) schema actual read)
+Meaning source chosen selected (decision schema actual answer) =
+    Lift ((well_typed source ≡ true) × Contracts (typed source) schema actual read ×
+      (flag answer ≡ read (definitions (typed source)) (call source chosen) empty) ×
+      (Scenario.agrees source chosen selected (Scenario.decision answer) ≡ true))
+Meaning source _ _ (rules Inputs values answers) =
+    (inputs : Inputs) → Questions source (Exact (contract source (values inputs)) (answers inputs))
+Meaning source chosen selected (report _ _ outcome) =
+    Questions source (Result (evidence source chosen selected) outcome) ×
+    (Scenario.agrees source chosen selected (outcome (Scenario.primary source)) ≡ true)
+
+pub sound : (source : Book) (chosen : String) (selected : Evidence.Keys) (output : Output source)
+    → Checked source chosen selected output → Meaning source chosen selected output
+sound source _ _ (predicates schema actual) proof = record {
+    holds = (proof.holds.0, subst (Contracts (typed source) schema actual) (fun_ext preservation) proof.holds.1);
+  }
+sound source chosen selected (decision schema actual answer) proof = record {
+    holds = (proof.holds.0, subst (Contracts (typed source) schema actual) (fun_ext preservation) proof.holds.1,
+      validate (definitions (typed source)) (call source chosen) empty answer proof.holds.2, proof.holds.3);
+  }
+sound source _ _ (rules Inputs values answers) proof = λ inputs.
+    let policy = contract source (values inputs) in
+    map_questions (Derivations policy (proof.0 inputs) (answers inputs)) (Exact policy (answers inputs))
+      (rules_preservation policy (proof.0 inputs) (answers inputs) (proof.1 inputs)) source (proof.2 inputs)
+sound source chosen selected (report Model project outcome) proof =
+    let policy = evidence source chosen selected in
+    (map_questions (Report policy Model project outcome) (Result policy outcome)
+       (report_preservation policy Model project outcome) source proof.0, proof.1)
+
+abbrev pub Preserves : (source : Book) → String → Evidence.Keys → Output source → Type 1
+Preserves source chosen selected output = Parses source "" × Meaning source chosen selected output
+
+pub compiler_preservation : (source : Book) (chosen : String) (selected : Evidence.Keys) (output : Output source)
+    → Parses source "" → Checked source chosen selected output → Preserves source chosen selected output
+compiler_preservation source chosen selected output parsed proof =
+    (parsed, sound source chosen selected output proof)

@@ -1,0 +1,142 @@
+from Prim.Native.Nat use ℕ, suc
+from Prim.Native.String use String, [], find, len, ◌++◌, ◌∷◌
+from native.Bool use leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from Preservation.Expression use Expr, Names, Operator, argument, at_least, at_most, binary, bind,
+    conjunction, construct, disjunction, done, equal, finish, greater, group, implies, invoke,
+    less, literal, natural, negate, project, same, unequal, variable
+from Preservation.Statement use Binders, end, existential, universal
+from Preservation.Evidence use Keys, key, none
+from Preservation.Lexer use digits, identifier
+
+abbrev pub word : String → String
+word name = cond (identifier name) (name ++ " ") "?"
+
+abbrev pub sign : String → String
+sign [] = "?"
+sign (head ∷ rest) = cond (same (head ∷ []) "!") ("!" ++ word rest) (word (head ∷ rest))
+
+abbrev symbol : Operator → String
+symbol conjunction = "&"
+symbol disjunction = "|"
+symbol implies = "->"
+symbol equal = "=="
+symbol unequal = "!="
+symbol less = "<"
+symbol at_most = "<="
+symbol greater = ">"
+symbol at_least = ">="
+
+abbrev strength : Operator → ℕ
+strength implies = 1
+strength disjunction = 2
+strength conjunction = 3
+strength _ = 4
+
+abbrev right_associative : Operator → Bool
+right_associative implies = true
+right_associative _ = false
+
+abbrev comma : Expr → String
+comma (finish trailing) = cond trailing "," ""
+comma _ = ","
+
+abbrev guard : ℕ → ℕ → String → String
+guard outer inner text = cond (leb outer inner) text "?"
+
+abbrev pub expression : Expr → ℕ → String
+expression (literal truth) _ = cond truth "true " "false "
+expression (natural text) _ = cond (digits text && not (same text "")) (text ++ " ") "?"
+expression (variable name) _ = word name
+expression (group inner) _ = "(" ++ expression inner 0 ++ ")"
+expression (negate inner) outer = guard outer 5 ("!" ++ expression inner 5)
+expression (binary operator left right) outer =
+    let power = strength operator in
+    let reverse = right_associative operator in
+    guard outer power (expression left (cond reverse (suc power) power) ++ symbol operator ++
+      expression right (cond reverse power (suc power)))
+expression (project inner field) outer = guard outer 6 (expression inner 6 ++ "." ++ word field)
+expression (invoke name arguments) _ = word name ++ "(" ++ expression arguments 0 ++ ")"
+expression (construct name fields) _ = word name ++ "{" ++ expression fields 0 ++ "}"
+expression (finish _) _ = ""
+expression (argument name item rest) _ =
+    cond (same name "") "" (word name ++ ":") ++ expression item 0 ++ comma rest ++ expression rest 0
+
+abbrev pub parameters : Names → String
+parameters done = ""
+parameters (bind name sort rest) = word name ++ ":" ++ word sort ++
+    cond (same (parameters rest) "") "" ("," ++ parameters rest)
+
+abbrev quantifiers : Binders → String
+quantifiers end = ""
+quantifiers (universal name sort rest) = "forall " ++ word name ++ ":" ++ word sort ++ "," ++ quantifiers rest
+quantifiers (existential name sort _ rest) = "exists " ++ word name ++ ":" ++ word sort ++ "," ++ quantifiers rest
+
+abbrev witnesses : Binders → String
+witnesses end = ""
+witnesses (universal _ _ rest) = witnesses rest
+witnesses (existential _ _ witness rest) = "witness " ++ expression witness 0 ++ witnesses rest
+
+abbrev premises : Keys → String
+premises none = ""
+premises (key name rest) = sign name ++ cond (same (premises rest) "") "->" ("&" ++ premises rest)
+
+pub data Fields : Type 0 where
+  last : Fields
+  field : String → String → Bool → Fields → Fields
+
+abbrev fields : Fields → String
+fields last = ""
+fields (field name sort separator rest) = word name ++ ":" ++ word sort ++ cond separator "," "" ++ fields rest
+
+pub data Action : Type 0 where
+  report : Bool → String → Keys → String → Action
+  given : Expr → Action
+  expect : String → String → Action
+
+abbrev action : Action → String
+action (report proposal name conditions head) =
+    cond proposal "suggest " (cond (same (premises conditions) "") "fact " "rule ") ++
+      word name ++ ":" ++ premises conditions ++ sign head ++ "|"
+action (given arguments) = "given " ++ expression arguments 0
+action (expect status assumption) =
+    "expect " ++ word status ++ cond (same assumption "") "" ("assuming " ++ word assumption)
+
+pub data Actions : Type 0 where
+  complete : Actions
+  next : Action → Actions → Actions
+
+abbrev actions : Actions → String
+actions complete = ""
+actions (next item rest) = action item ++ actions rest
+
+pub data Declaration : Type 0 where
+  production : Bool → String → String → Declaration
+  meaning : String → String → Declaration
+  quantity : String → Declaration
+  entity : String → Fields → Declaration
+  predicate : String → Names → Expr → Declaration
+  theorem : String → Binders → Expr → Declaration
+  input : String → Declaration
+  ask : String → Declaration
+  clause : Action → Declaration
+  scenario : String → Actions → Declaration
+
+abbrev pub spell : Declaration → String
+spell (production lexical name grammar) =
+    cond lexical "token " "syntax " ++ word name ++ "{" ++
+    cond (ltb (len grammar) (find grammar "}")) grammar "?" ++ "}"
+spell (meaning model name) = "meaning " ++ word model ++ word name ++ "@"
+spell (quantity name) = "type " ++ word name ++ "=Nat {}"
+spell (entity name bindings) = "entity " ++ word name ++ "{" ++ fields bindings ++ "}"
+spell (predicate name bindings body) =
+    "predicate " ++ word name ++ "(" ++ parameters bindings ++ "){" ++ expression body 0 ++ "}"
+spell (theorem name binders body) =
+    "theorem " ++ word name ++ "{" ++ quantifiers binders ++ expression body 0 ++ witnesses binders ++ "}"
+spell (input name) = "input " ++ sign name
+spell (ask name) = "ask " ++ word name
+spell (clause item) = action item
+spell (scenario name entries) = "case " ++ word name ++ "{" ++ actions entries ++ "}"
+
+abbrev pub wrap : String → String → String
+wrap name body = cond (same name "") body ("spec " ++ word name ++ "{" ++ body ++ "}")

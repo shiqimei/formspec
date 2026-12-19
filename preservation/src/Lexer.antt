@@ -1,0 +1,111 @@
+from Prim.Native.Nat use ℕ
+from Prim.Native.Char use code
+from Prim.Native.String use String, [], ◌++◌, ◌∷◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from Preservation.Expression use same
+
+abbrev range : ℕ → ℕ → ℕ → Bool
+range low high value = leb low value && leb value high
+
+abbrev space : ℕ → Bool
+space point = eqb point 32 || range 9 13 point || eqb point 133 || eqb point 160 ||
+    eqb point 5760 || range 8192 8202 point || range 8232 8233 point ||
+    eqb point 8239 || eqb point 8287 || eqb point 12288
+
+abbrev pub letter : ℕ → Bool
+letter point = range 65 90 point || range 97 122 point
+
+abbrev pub digit : ℕ → Bool
+digit point = range 48 57 point
+
+abbrev part : ℕ → Bool
+part point = letter point || digit point || eqb point 95
+
+abbrev valid_tail : String → Bool
+valid_tail [] = true
+valid_tail (head ∷ rest) = part (code head) && valid_tail rest
+
+abbrev pub identifier : String → Bool
+identifier [] = false
+identifier (head ∷ rest) = letter (code head) && valid_tail rest
+
+abbrev pub digits : String → Bool
+digits [] = true
+digits (head ∷ rest) = digit (code head) && digits rest
+
+pub data Mode : Type 0 where
+  normal comment reason quoted escape terminal escaped_terminal : Mode
+
+pub record State : Type 0 where
+  pub output : String
+  pub pending : String
+  pub word : String
+  pub clause : Bool
+  pub colon : Bool
+  pub explanation : Bool
+  pub mode : Mode
+
+abbrev emit : State → String → State
+emit state symbol = record state {
+    output = state.output ++ state.pending ++ symbol;
+    pending = "";
+    word = "";
+  }
+
+abbrev metadata : String → Bool
+metadata word = same word "description " || same word "unit " || same word "currency "
+
+abbrev boundary : State → State
+boundary state = cond (same state.word "") state
+    (record state {
+      output = state.output ++ state.pending;
+      pending = state.word ++ " ";
+      clause = state.clause || same state.pending "fact " || same state.pending "rule " || same state.pending "suggest ";
+      explanation = state.explanation || same state.pending "meaning ";
+      word = "";
+    })
+
+abbrev punctuation : State → String → State
+punctuation state symbol =
+    cond (same symbol "#") (record state { mode = comment })
+    (cond (same symbol "\"")
+      (cond state.explanation (record (emit state "@") { mode = quoted; explanation = false })
+        (cond (metadata state.pending) (record state { pending = ""; mode = quoted })
+          (record (emit state "\"") { mode = terminal })))
+      (cond (same symbol "|" && state.clause && state.colon)
+        (record (emit state "|") { mode = reason; clause = false; colon = false })
+        (record (emit state symbol) {
+          clause = cond (same symbol "{" || same symbol "}" || same symbol "(" || same symbol "," || same symbol ".")
+            false state.clause;
+          colon = cond (same symbol ":") state.clause state.colon;
+          explanation = false;
+        })))
+
+abbrev encode : String → String
+encode symbol = cond (same symbol "}") "~r" (cond (same symbol "~") "~~" symbol)
+
+abbrev step : Mode → State → ℕ → String → State
+step comment state point _ = cond (eqb point 10) (record state { mode = normal }) state
+step reason state point _ = cond (eqb point 10 || eqb point 13) (record state { mode = normal }) state
+step escape state _ _ = record state { mode = quoted }
+step quoted state point _ = record state {
+    mode = cond (eqb point 34) normal (cond (eqb point 92) escape quoted);
+  }
+step escaped_terminal state _ symbol = record (emit state (encode symbol)) { mode = terminal }
+step terminal state point symbol = record (emit state (encode symbol)) {
+    mode = cond (eqb point 34) normal (cond (eqb point 92) escaped_terminal terminal);
+  }
+step normal state point symbol =
+    cond (part point) (record state { word = state.word ++ symbol })
+      (cond (space point) (boundary state) (punctuation (boundary state) symbol))
+
+abbrev scan : String → State → State
+scan [] state = state
+scan (head ∷ rest) state = scan rest (step state.mode state (code head) (head ∷ []))
+
+abbrev pub tokens : String → String
+tokens text =
+    let state = boundary (scan text (record {
+      output = ""; pending = ""; word = ""; clause = false; colon = false; explanation = false; mode = normal;
+    })) in state.output ++ state.pending

@@ -29,17 +29,23 @@ make verify CASE='--case boundary demos/delivery/requirements.spec'
 | `--assume ID` | Activates a suggested fact or rule for this run. Repeat to combine suggestions. |
 | `--emit-contract PATH` | Writes a general AnTT contract. Cases are validated and excluded from the contract. |
 | `--emit-antt PATH` | Writes a scenario certificate. Select one case if the file has cases. |
+| `--preservation LIBRARY` | With either emission option, writes a sibling `NameProof.antt` importing `LIBRARY.Name`. The target must be a named module such as `Target.antt`. |
 | `--list-cases` | Prints the inputs for the demo runner without checking the expected answers. |
 | `make describe SPEC=FILE.spec` | Builds the CLI and writes the JSON description to standard output. Defaults to delivery. |
-| `make prove SPEC=FILE.spec` | Generates and checks the contract and its theorems with AnTT. |
-| `make verify CASE='--case NAME FILE.spec'` | Checks one scenario with AnTT and prints its report. |
+| `make prove SPEC=FILE.spec` | Checks a contract, its theorems and semantic preservation for every input. |
+| `make verify CASE='--case NAME FILE.spec'` | Checks one scenario, including its translation, and prints its report. |
 | `make bootstrap` | Regenerates the language twice, compares outputs and checks the language theorems and examples. |
 | `make demo` | Builds the Rattle programs, checks their contracts, runs the cases and rechecks the scenario certificates with both AnTT Core kernels. |
+| `make preservation` | Runs the checked bootstrap and demos, exercises nested records and cyclic evidence, and requires rejection of seven faulty translations. |
 
 The CLI exits with status 2 on malformed input, a type error or a failed
 expectation. Generating an AnTT file alone leaves its proofs unchecked.
-`make prove` and `make verify` write `build/Lib.antt` and run
-`antt check --no-cache` on it. `make verify` also writes `build/report.txt`.
+`make prove` and `make verify` check a fresh project with AnTT and both
+Core kernels. They copy the accepted target to `build/Lib.antt`.
+`make verify` also writes `build/report.txt`. Look in `checks/build/` for
+`Target.antt`, `TargetProof.antt`, `TargetInput.antt` and `check.log`.
+The [proof walkthrough](preservation/README.md) explains how these files
+connect the request to the theorem.
 
 Names start with an ASCII letter. Subsequent characters can also be ASCII
 digits or underscores. Names are case sensitive. Leave `arg_` and `answer_`
@@ -120,18 +126,23 @@ the common and model-specific entries in `semantics`.
    It requires a byte-identical `build/stage2.spec`, runs the demos with
    that language and compares their results with the embedded language.
    The agent view goes to `build/formspec.json`.
-4. AnTT checks `bootstrap/build/Language.antt` and the generated case
-   certificates. Both AnTT Core kernels recheck the fresh cache. Inspect
-   `bootstrap/build/check.log` for the verdicts.
+4. AnTT checks `bootstrap/build/Language.antt`, the regenerated module
+   and the case certificates against their source semantics.
+   [Equivalence](bootstrap/Equivalence.antt) checks both readings of the
+   grammar and the executable declarations. Both AnTT Core kernels
+   recheck the fresh cache. Inspect `bootstrap/build/check.log`.
 
 The fixed point concerns the language definition. Rattle still implements
 character matching, the grammar interpreter, tree traversal, primitive
 typing and evaluation, symbol resolution and the translation to AnTT.
 The named grammar nodes and signatures of the language predicates form the
 interface to this code. A new semantic operation can require changes there.
-The CLI alone does not check AnTT proofs. The proofs cover the stated
-predicates and examples, with no general correctness proof for the parser
-or the translation.
+The checked workflow validates each successful translation with a general
+soundness theorem. It independently compares the normalized source text
+with a rendering of the proposed tree. Parser termination, completeness
+and equivalence to arbitrary modified PEGs remain outside the theorem.
+Changing the executable syntax can require updating the formal reader in
+`preservation/src/Surface.antt`.
 
 ### Try a syntax change
 

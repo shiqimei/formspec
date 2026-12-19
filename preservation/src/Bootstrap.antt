@@ -1,0 +1,49 @@
+from Prim.Native.String use String, compare
+from native.Compare use is_lt
+from std.Bool use Bool, cond
+from std.Path use ap, ◌≡◌
+from Preservation.Expression use Expr, Value, read
+from Preservation.Source use Book, Parses, add, blank, definitions, file, typed
+from Preservation.Surface use Declaration, meaning, production
+
+pub data Grammar : Type 0 where
+  empty : Grammar
+  insert : String → Bool → String → Grammar → Grammar
+
+abbrev sorted : Grammar → String → Bool → String → Grammar
+sorted empty name lexical body = insert name lexical body empty
+sorted (insert key token rule rest) name lexical body =
+    cond (is_lt (compare name key))
+      (insert name lexical body (insert key token rule rest))
+      (insert key token rule (sorted rest name lexical body))
+
+abbrev production_of : Declaration → Grammar → Grammar
+production_of (production lexical name body) prior = sorted prior name lexical body
+production_of _ prior = prior
+
+abbrev pub grammar : Book → Grammar
+grammar blank = empty
+grammar (file prior _ _) = grammar prior
+grammar (add prior item) = production_of item (grammar prior)
+
+abbrev retain : Declaration → Book → Book
+retain (production _ _ _) prior = prior
+retain (meaning _ _) prior = prior
+retain item prior = add prior item
+
+abbrev pub executable : Book → Book
+executable blank = blank
+executable (file prior _ _) = executable prior
+executable (add prior item) = retain item (executable prior)
+
+abbrev pub Equivalent : Book → Book → Type 0
+Equivalent original regenerated =
+    Parses original "" × Parses regenerated "" × (grammar original ≡ grammar regenerated)
+    × (executable original ≡ executable regenerated)
+
+pub semantics : (original regenerated : Book) → Equivalent original regenerated →
+    (term : Expr) (context : Value) →
+    read (definitions (typed (executable original))) term context ≡
+    read (definitions (typed (executable regenerated))) term context
+semantics original regenerated same term context =
+    ap (λ book. read (definitions (typed book)) term context) same.3

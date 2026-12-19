@@ -1,0 +1,192 @@
+use crate::knowledge::{Evaluation, Knowledge, Literal};
+use crate::validation::Validation;
+
+fn lookup(items: Vec<(String, String)>, fallback: &str) -> String {
+    let mut value = fallback.to_string();
+    for (name, result) in items.into_iter().rev() {
+        value = format!("(cond (Expr.same name {name:?}) {result} {value})");
+    }
+    value
+}
+
+fn tuple(items: &[String]) -> String {
+    let mut result = "tt".to_string();
+    for item in items.iter().rev() {
+        result = format!("({item}, {result})");
+    }
+    result
+}
+
+fn component(index: usize) -> String {
+    format!("{}.0", ".1".repeat(index))
+}
+
+fn premise_proof(policy: &Knowledge, sign: &Literal) -> String {
+    if let Some(index) = policy.inputs.iter().position(|item| item == sign) {
+        format!("closed{}", component(index))
+    } else {
+        format!("(sound_{} inputs world closed)", sign.field())
+    }
+}
+
+fn condition(policy: &Knowledge, sign: &Literal) -> String {
+    if policy.inputs.contains(sign) {
+        format!("inputs.{}", sign.field())
+    } else {
+        format!("(Target.derive_{} inputs)", sign.field())
+    }
+}
+
+fn derivation(policy: &Knowledge, head: &Literal) -> String {
+    let mut alternatives: Vec<String> = Vec::new();
+    let mut proof = String::new();
+    for (index, rule) in policy.clauses.iter().enumerate() {
+        if rule.conclusion != *head {
+            continue;
+        }
+        let conditions: Vec<String> = rule.premises.iter().map(|item| condition(policy, item)).collect();
+        let premises: Vec<String> = rule.premises.iter().map(|item| {
+            let argument = if conditions.len() == 1 { "ready" } else { "grind" };
+            format!("({} {argument})", premise_proof(policy, item))
+        }).collect();
+        let branch = format!("(λ ready. closed{} {})", component(policy.inputs.len() + index), tuple(&premises));
+        let test = format!("({})", conditions.join(" && "));
+        proof = if alternatives.is_empty() {
+            branch
+        } else {
+            format!("(Evidence.either ({}) {test} {proof} {branch})", alternatives.join(" || "))
+        };
+        alternatives.push(test);
+    }
+    proof
+}
+
+impl Validation {
+    pub fn rules(mut self, policy: &Knowledge) -> Result<(), String> {
+        let ordered = policy.ordered_claims()?;
+        self.request("", &[]);
+        let mut entries: Vec<(String, String)> = policy.inputs.iter().map(|item| {
+            (item.text(), condition(policy, item))
+        }).collect();
+        let supplied = lookup(entries.clone(), "false");
+        self.text.push_str(&format!(
+            "abbrev pub supplied : Target.Inputs → String → Bool
+supplied inputs name = {supplied}
+
+abbrev pub policy : Target.Inputs → Evidence.Policy
+policy inputs = Source.contract source (supplied inputs)
+
+"
+        ));
+        for sign in &ordered {
+            entries.push((sign.text(), condition(policy, sign)));
+        }
+        let values = lookup(entries, "false");
+        self.text.push_str(&format!(
+            "abbrev pub results : Target.Inputs → Evidence.World {{0}}\nresults inputs name = {values} ≡ true\n\n"
+        ));
+        let mut closed = vec!["λ fact. fact".to_string(); policy.inputs.len()];
+        for _ in &policy.clauses {
+            closed.push("λ premises. grind".to_string());
+        }
+        self.text.push_str(&format!(
+            "pub satisfied : (inputs : Target.Inputs) → Evidence.Closed (policy inputs) (results inputs)\nsatisfied inputs = {}\n\n",
+            tuple(&closed)
+        ));
+        for head in &ordered {
+            let field = head.field();
+            self.text.push_str(&format!(
+                "pub sound_{field} : (inputs : Target.Inputs) (world : Evidence.World {{0}}) → Evidence.Closed (policy inputs) world → Target.derive_{field} inputs ≡ true → world {:?}\nsound_{field} inputs world closed = {}\n\n",
+                head.text(), derivation(policy, head)
+            ));
+        }
+        let mut answers = Vec::new();
+        for name in &policy.queries {
+            let mut proofs = Vec::new();
+            for negative in [false, true] {
+                let sign = Literal { name: name.clone(), negative };
+                let derive = if policy.inputs.contains(&sign) || ordered.contains(&&sign) {
+                    premise_proof(policy, &sign)
+                } else {
+                    "Evidence.absent".to_string()
+                };
+                proofs.push(format!("(λ proof. proof, λ world closed. {derive})"));
+            }
+            self.text.push_str(&format!(
+                "pub derive_{name} : (inputs : Target.Inputs) →
+    Compiler.Derivation (policy inputs) (results inputs) {name:?} (Target.answer_{name} inputs).0 ×
+    Compiler.Derivation (policy inputs) (results inputs) \"!{name}\" (Target.answer_{name} inputs).1
+derive_{name} inputs = ({},
+    {})
+
+",
+                proofs[0], proofs[1]
+            ));
+            answers.push((name.clone(), format!("(Target.answer_{name} inputs)")));
+        }
+        let table = lookup(answers, "(false, false)");
+        let mut proof = "tt".to_string();
+        for name in &self.questions {
+            proof = format!("({proof}, derive_{name} inputs)");
+        }
+        self.text.push_str(&format!(
+            "abbrev pub answers : Target.Inputs → String → Bool × Bool
+answers inputs name = {table}
+"
+        ));
+        self.certify("Compiler.rules Target.Inputs supplied answers", &format!("(results, satisfied, λ inputs. {proof})"))
+    }
+
+    pub fn scenario(mut self, evaluation: &Evaluation<'_>, selected: &str, assumptions: &[String]) -> Result<(), String> {
+        self.request(selected, assumptions);
+        self.text.push_str("abbrev pub policy : Evidence.Policy\npolicy = Source.evidence source chosen assumptions\n\n");
+        let mut embed = String::new();
+        let mut projections = Vec::new();
+        for name in evaluation.vocabulary() {
+            for negative in [false, true] {
+                let sign = Literal { name: name.clone(), negative };
+                let field = sign.field();
+                embed.push_str(&format!("  {field} = world {:?};\n", sign.text()));
+                projections.push((sign.text(), format!("model.{field}")));
+            }
+        }
+        let mut satisfaction = Vec::new();
+        for (index, clause) in evaluation.active.iter().enumerate() {
+            let field = clause.field();
+            let mut proof = format!("model.{field}");
+            let mut arguments = Vec::new();
+            for position in 0..clause.premises.len() {
+                arguments.push(format!("item_{position}"));
+                proof.push_str(&format!(" premises{}", component(position)));
+            }
+            let binders = if arguments.is_empty() { String::new() } else { format!("λ {}. ", arguments.join(" ")) };
+            embed.push_str(&format!("  {field} = {binders}closed{} {};\n", component(index), tuple(&arguments)));
+            satisfaction.push(format!("λ premises. {proof}"));
+        }
+        self.text.push_str(&format!(
+            "abbrev pub embed : (world : Evidence.World {{0}}) → Evidence.Closed policy world → Target.Model\nembed world closed = record {{\n{embed}}}\n\nabbrev pub project : Target.Model → Evidence.World {{0}}\nproject model name = {}\n\nabbrev pub models : Evidence.Models policy Target.Model\nmodels = record {{ embed = embed; project = project; valid = λ model. {}; }}\n\n",
+            lookup(projections, "(Unit {0})"), tuple(&satisfaction)
+        ));
+        let mut outcomes = Vec::new();
+        for name in evaluation.queries {
+            let status = evaluation.status(name);
+            for (field, sign) in [("pos", name.clone()), ("neg", format!("!{name}"))] {
+                self.text.push_str(&format!(
+                    "pub {field}_{name} : Evidence.Equivalent (Evidence.Follows policy {sign:?}) (FormSpec.Entails Target.Model (λ model. model.{field}_{name}))\n{field}_{name} = Evidence.model_preservation policy Target.Model models {sign:?} (λ model. model.{field}_{name}) (λ world closed proof. proof) (λ model proof. proof)\n\n"
+                ));
+            }
+            outcomes.push((name.clone(), format!("Scenario.{status}")));
+        }
+        let mut proof = "tt".to_string();
+        for name in &self.questions {
+            proof = format!("({proof}, (pos_{name}, neg_{name}, Target.answer_{name}))");
+        }
+        self.text.push_str(&format!(
+            "abbrev pub outcome : String → Scenario.Outcome
+outcome name = {}
+",
+            lookup(outcomes, "Scenario.unknown")
+        ));
+        self.certify("Compiler.report Target.Model project outcome", &format!("({proof}, refl)"))
+    }
+}

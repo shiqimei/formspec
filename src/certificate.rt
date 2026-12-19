@@ -13,13 +13,13 @@ impl Literal {
 }
 
 impl Clause {
-    fn field(&self) -> String {
+    pub(crate) fn field(&self) -> String {
         if self.suggested { format!("assume_{}", self.id) } else { format!("given_{}", self.id) }
     }
 }
 
 impl Evaluation<'_> {
-    fn vocabulary(&self) -> Vec<String> {
+    pub(crate) fn vocabulary(&self) -> Vec<String> {
         let mut names = self.queries.to_vec();
         for clause in &self.active {
             for literal in clause.premises.iter().chain(std::iter::once(&clause.conclusion)) {

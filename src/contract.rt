@@ -24,7 +24,7 @@ pub(crate) fn antt_module(source: &str) -> String {
 }
 
 impl Knowledge {
-    fn ordered_claims(&self) -> Result<Vec<&Literal>, String> {
+    pub(crate) fn ordered_claims(&self) -> Result<Vec<&Literal>, String> {
         let mut heads = Vec::new();
         for clause in &self.clauses {
             if clause.suggested || clause.premises.is_empty() {

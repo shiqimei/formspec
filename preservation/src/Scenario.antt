@@ -1,0 +1,83 @@
+from Prim.Native.String use String
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from Preservation.Evidence use Keys, key, none
+from Preservation.Expression use same
+from Preservation.Source use Book, add, blank, file
+from Preservation.Surface use Actions, Declaration, ask, clause, complete, expect, next, report, scenario
+use FormSpec
+use Preservation.Evidence as Evidence
+
+pub data Outcome : Type 0 where
+  supported opposed unknown conflict : Outcome
+
+abbrev pub denotes : Outcome → Type 1 → Type 1 → Type 1
+denotes supported = FormSpec.supported
+denotes opposed = FormSpec.opposed
+denotes unknown = FormSpec.unknown
+denotes conflict = FormSpec.conflict
+
+pub transfer : (outcome : Outcome) {positive negative pos neg : Type 1}
+    → Evidence.Equivalent positive pos → Evidence.Equivalent negative neg
+    → denotes outcome pos neg → denotes outcome positive negative
+transfer supported = Evidence.supported
+transfer opposed = Evidence.opposed
+transfer unknown = Evidence.unknown
+transfer conflict = Evidence.conflict
+
+abbrev label : Outcome → String
+label supported = "supported"
+label opposed = "opposed"
+label unknown = "unknown"
+label conflict = "conflict"
+
+abbrev pub decision : Bool → Outcome
+decision truth = cond truth supported opposed
+
+abbrev first : Declaration → String → String
+first (ask name) prior = cond (same prior "") name prior
+first _ prior = prior
+
+abbrev pub primary : Book → String
+primary blank = ""
+primary (file prior _ _) = primary prior
+primary (add prior item) = first item (primary prior)
+
+abbrev multiple : Book → Bool → Bool
+multiple blank _ = false
+multiple (file prior _ _) seen = seen || multiple prior true
+multiple (add prior _) seen = multiple prior seen
+
+abbrev fact : Declaration → Bool
+fact (clause (report _ _ none _)) = true
+fact _ = false
+
+abbrev facts : Book → Bool
+facts blank = false
+facts (file prior _ _) = facts prior
+facts (add prior item) = fact item || facts prior
+
+abbrev applies : Keys → String → Bool
+applies none name = same name ""
+applies (key selected none) name = same selected name
+applies (key _ (key _ _)) _ = false
+
+abbrev expectations : Actions → Keys → Outcome → Bool
+expectations complete _ _ = true
+expectations (next (expect status assumption) rest) selected answer =
+    (not (applies selected assumption) || same status (label answer)) && expectations rest selected answer
+expectations (next _ rest) selected answer = expectations rest selected answer
+
+abbrev result : Declaration → String → Keys → Outcome → Bool → Bool
+result (scenario name entries) chosen selected answer prior =
+    cond (same name chosen) (expectations entries selected answer) prior
+result _ _ _ _ prior = prior
+
+abbrev check : Book → String → Keys → Outcome → Bool
+check blank chosen _ _ = same chosen ""
+check (file prior _ _) chosen selected answer = check prior chosen selected answer
+check (add prior item) chosen selected answer =
+    result item chosen selected answer (check prior chosen selected answer)
+
+abbrev pub agrees : Book → String → Keys → Outcome → Bool
+agrees book chosen selected answer =
+    (multiple book false && facts book) || check book chosen selected answer

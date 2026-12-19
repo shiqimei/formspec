@@ -1,0 +1,9 @@
+{
+  "name": "Preservation",
+  "mounts": {
+    "std": "../../rattle/antt/lib",
+    "native": "../../rattle/antt/lib/native",
+    "FormSpec": "../theory"
+  },
+  "native-extensions": ["nat", "char", "string"]
+}

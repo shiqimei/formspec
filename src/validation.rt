@@ -1,0 +1,334 @@
+use crate::knowledge::{Clause, Literal};
+use crate::spec::Specification;
+use crate::syntax::Node;
+use crate::typed::Entity;
+use std::path::{Path, PathBuf};
+
+pub struct Validation {
+    path: PathBuf,
+    pub text: String,
+    pub questions: Vec<String>,
+    exports: String,
+    obligations: String,
+}
+
+fn keys(names: &[String]) -> String {
+    let mut result = "Evidence.none".to_string();
+    for name in names.iter().rev() {
+        result = format!("(Evidence.key {name:?} {result})");
+    }
+    result
+}
+
+fn arguments(node: &Node<'_>, record: bool) -> Result<String, String> {
+    let trailing = record && node.children.iter().rev().nth(1).is_some_and(|part| part.text == ",");
+    let mut result = format!("(Expr.finish {trailing})");
+    let kind = if record { "assignment" } else { "expression" };
+    for child in node.children.iter().rev().filter(|item| item.kind == kind) {
+        let (name, value) = if record {
+            (child.name()?, child.child("expression")?)
+        } else {
+            (String::new(), child)
+        };
+        result = format!("(Expr.argument {name:?} {} {result})", expression(value)?);
+    }
+    Ok(result)
+}
+
+fn expression(node: &Node<'_>) -> Result<String, String> {
+    match node.kind {
+        "boolean" => Ok(format!("(Expr.literal {})", node.text)),
+        "natural" => Ok(format!("(Expr.natural {:?})", node.text)),
+        "name" => Ok(format!("(Expr.variable {:?})", node.text)),
+        "primary" => expression(node.part(0)?),
+        "group" => Ok(format!("(Expr.group {})", expression(node.child("expression")?)?)),
+        "record" => Ok(format!("(Expr.construct {:?} {})", node.name()?, arguments(node, true)?)),
+        "call" => Ok(format!("(Expr.invoke {:?} {})", node.name()?, arguments(node.child("arguments")?, false)?)),
+        "projection" => {
+            let mut term = expression(node.child("primary")?)?;
+            for field in node.all("name") {
+                term = format!("(Expr.project {term} {:?})", field.text);
+            }
+            Ok(term)
+        }
+        "unary" => match node.find("unary") {
+            Some(inner) => Ok(format!("(Expr.negate {})", expression(inner)?)),
+            None => expression(node.child("projection")?),
+        },
+        "expression" | "disjunction" | "conjunction" | "comparison" => {
+            let mut term = expression(node.part(0)?)?;
+            for pair in node.children[1..].chunks_exact(2) {
+                let operation = match pair[0].text {
+                    "&" => "conjunction",
+                    "|" => "disjunction",
+                    "->" => "implies",
+                    "==" => "equal",
+                    "!=" => "unequal",
+                    ">" => "greater",
+                    "<" => "less",
+                    ">=" => "at_least",
+                    "<=" => "at_most",
+                    other => return Err(format!("uncertified operator '{other}'")),
+                };
+                term = format!("(Expr.binary Expr.{operation} {term} {})", expression(&pair[1])?);
+            }
+            Ok(term)
+        }
+        other => Err(format!("uncertified expression '{other}'")),
+    }
+}
+
+fn action(node: &Node<'_>) -> Result<String, String> {
+    match node.kind {
+        "given" => Ok(format!("(Surface.given {})", arguments(node.child("arguments")?, false)?)),
+        "expectation" => {
+            let id = node.find("name").map(|entry| entry.text).unwrap_or("");
+            Ok(format!("(Surface.expect {:?} {id:?})", node.child("outcome")?.text))
+        }
+        _ => {
+            let clause = Clause::parse(node)?;
+            let premises: Vec<String> = clause.premises.iter().map(|item| item.text()).collect();
+            Ok(format!("(Surface.report {} {:?} {} {:?})",
+                clause.suggested, clause.id, keys(&premises), clause.conclusion.text()))
+        }
+    }
+}
+
+fn binding(node: &Node<'_>) -> Result<String, String> {
+    let sort = node.all("name").nth(1).ok_or("expected a type name")?;
+    Ok(format!("{:?} {:?}", node.name()?, sort.text))
+}
+
+fn shape(entity: &Entity) -> String {
+    let name = &entity.name;
+    let mut entries = "Expr.empty".to_string();
+    let mut fields = String::new();
+    for field in entity.fields.iter().rev() {
+        let schema = match field.ty.as_str() {
+            "Bool" => "Statement.truth".to_string(),
+            "Nat" => "Statement.quantity".to_string(),
+            other => format!("(schema_before_{name} {other:?})"),
+        };
+        let key = &field.name;
+        entries = format!("(Expr.entry {key:?} ({schema}.pack item.{key}) {entries})");
+        fields.push_str(&format!(" {key} = {schema}.unpack (Expr.lookup item {key:?});"));
+    }
+    format!("abbrev pub shape_{name} : Statement.Shape\nshape_{name} = record {{\n  carrier = Target.{name};\n  pack = λ item. {entries};\n  unpack = λ item. record {{{fields} }};\n  inverse = λ item. refl;\n}}\n\n")
+}
+
+impl Validation {
+    pub fn new(
+        library: &str,
+        path: &str,
+        language: Option<&str>,
+        sources: &[(String, String)],
+        documents: &[(&str, Node<'_>)],
+    ) -> Result<Self, String> {
+        let target = Path::new(path);
+        let name = target.file_stem().and_then(|stem| stem.to_str()).unwrap_or("");
+        if !path.ends_with(".antt") || name == "Lib" || [library, name].iter().any(|value| {
+            !value.starts_with(|ch: char| ch.is_ascii_alphabetic())
+                || !value.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        }) {
+            return Err("preservation needs an AnTT module path such as checks/build/Policy.antt".to_string());
+        }
+        let proof = target.with_file_name(format!("{name}Proof.antt"));
+        if sources.iter().any(|(input, _)| Path::new(input) == proof)
+            || language.is_some_and(|input| Path::new(input) == proof) {
+            return Err("the validation file would overwrite an input".to_string());
+        }
+        let mut result = Self {
+            path: proof,
+            text: format!("use {library}.{name} as Target\n\n"),
+            exports: "tt".to_string(),
+            obligations: "tt".to_string(),
+            questions: Vec::new(),
+        };
+        let mut prior = "Source.blank".to_string();
+        let mut parsed = "refl".to_string();
+        let mut count = 0;
+        for ((_, raw), (_, root)) in sources.iter().zip(documents) {
+            let body = root.find("wrapped").unwrap_or(root);
+            let header = if body.kind == "wrapped" { body.name()? } else { String::new() };
+            prior = format!("(Source.file {prior} {raw:?} {header:?})");
+            parsed = format!("(refl, {parsed})");
+            for declaration in body.all("declaration") {
+                let item = result.declaration(declaration.part(0)?)?;
+                count += 1;
+                result.text.push_str(&format!(
+                    "abbrev pub step_{count} : Source.Book\nstep_{count} = Source.add {prior} ({item})\n\n"
+                ));
+                prior = format!("step_{count}");
+            }
+        }
+        result.text.push_str(&format!("abbrev pub source : Source.Book\nsource = {prior}\n\npub parsed : Source.Parses source \"\"\nparsed = {parsed}\n\n"));
+        Ok(result)
+    }
+
+    fn declaration(&mut self, node: &Node<'_>) -> Result<String, String> {
+        match node.kind {
+            "production" => Ok(format!("Surface.production {} {:?} (Lexer.tokens {:?})",
+                node.part(0)?.text == "token", node.name()?, node.child("choice")?.text)),
+            "meaning" => Ok(format!("Surface.meaning {:?} {:?}", node.part(1)?.text, node.name()?)),
+            "input" => Ok(format!("Surface.input {:?}", Literal::parse(node.child("literal")?)?.text())),
+            "question" => {
+                self.questions.push(node.name()?);
+                Ok(format!("Surface.ask {:?}", node.name()?))
+            }
+            "fact" | "rule" | "suggestion" => Ok(format!("Surface.clause {}", action(node)?)),
+            "scenario" => {
+                let mut entries = "Surface.complete".to_string();
+                for child in node.children.iter().rev() {
+                    if matches!(child.kind, "given" | "fact" | "suggestion" | "expectation") {
+                        entries = format!("(Surface.next {} {entries})", action(child)?);
+                    }
+                }
+                Ok(format!("Surface.scenario {:?} {entries}", node.name()?))
+            }
+            "quantity" => Ok(format!("Surface.quantity {:?}", node.name()?)),
+            "entity" => {
+                let mut fields = "Surface.last".to_string();
+                for (index, field) in node.children.iter().enumerate().rev() {
+                    if field.kind == "binding" {
+                        let comma = node.part(index + 1)?.text == ",";
+                        fields = format!("(Surface.field {} {comma} {fields})", binding(field)?);
+                    }
+                }
+                Ok(format!("Surface.entity {:?} {fields}", node.name()?))
+            }
+            "predicate" => {
+                let name = node.name()?;
+                let mut parameters = "Expr.done".to_string();
+                let mut proof = "refl".to_string();
+                for (index, param) in node.children.iter().enumerate().rev() {
+                    if param.kind == "binding" {
+                        parameters = format!("(Expr.bind {} {parameters})", binding(param)?);
+                        proof = format!("λ value_{index}. {proof}");
+                    }
+                }
+                self.exports = format!("({}, Target.{name})", self.exports);
+                self.obligations = format!("({}, {proof})", self.obligations);
+                Ok(format!("Surface.predicate {name:?} {parameters} {}", expression(node.child("expression")?)?))
+            }
+            "theorem" => {
+                let statement = node.child("statement")?;
+                let mut binders = "Statement.end".to_string();
+                let mut proof = "tt".to_string();
+                let mut witnesses = node.children.iter().rev().filter(|entry| entry.kind == "witness");
+                for (index, item) in statement.children.iter().enumerate().rev() {
+                    if item.kind != "quantifier" {
+                        continue;
+                    }
+                    let variable = binding(item.child("binding")?)?;
+                    if item.part(0)?.text == "exists" {
+                        let value = witnesses.next().ok_or("missing witness")?.child("expression")?;
+                        binders = format!("(Statement.existential {variable} {} {binders})", expression(value)?);
+                        proof = format!("(refl, {proof})");
+                    } else {
+                        binders = format!("(Statement.universal {variable} {binders})");
+                        proof = format!("λ value_{index}. {proof}");
+                    }
+                }
+                self.obligations = format!("({}, (Target.{}, {proof}))", self.obligations, node.name()?);
+                Ok(format!("Surface.theorem {:?} {binders} {}", node.name()?, expression(statement.child("expression")?)?))
+            }
+            other => Err(format!("uncertified declaration '{other}'")),
+        }
+    }
+
+    pub fn request(&mut self, selected: &str, assumptions: &[String]) {
+        self.text.push_str(&format!(
+            "abbrev pub chosen : String
+chosen = {selected:?}
+
+abbrev pub assumptions : Evidence.Keys
+assumptions = {}
+
+", keys(assumptions)));
+    }
+
+    pub fn certify(mut self, artifact: &str, proof: &str) -> Result<(), String> {
+        self.text.push_str(&format!("
+abbrev pub artifact : Compiler.Output source
+artifact = {artifact}
+
+pub checked : Compiler.Checked source chosen assumptions artifact
+checked = {proof}
+
+pub preservation : Compiler.Preserves source chosen assumptions artifact
+preservation = Compiler.compiler_preservation source chosen assumptions artifact parsed checked
+"));
+        let mut code = String::new();
+        let mut quoted = false;
+        let mut escape = false;
+        for ch in self.text.chars() {
+            if escape {
+                escape = false;
+            } else if ch == '"' {
+                quoted = !quoted;
+            } else if !quoted {
+                code.push(ch);
+            } else if ch == '\\' {
+                escape = true;
+            }
+        }
+        let mut imports = String::new();
+        for (module, names) in [
+            ("Prim.Native.String", "String ◌++◌"),
+            ("std.Bool", "Bool false true cond ◌&&◌ ◌||◌"),
+            ("std.Path", "refl ◌≡◌"),
+        ] {
+            let used: Vec<&str> = names.split_whitespace()
+                .filter(|name| code.contains(name.trim_matches('◌'))).collect();
+            if !used.is_empty() {
+                imports.push_str(&format!("from {module} use {}\n", used.join(", ")));
+            }
+        }
+        if code.contains("FormSpec.") {
+            imports.push_str("use FormSpec\n");
+        }
+        for (module, alias) in [
+            ("Compiler", "Compiler"), ("Expression", "Expr"), ("Evidence", "Evidence"),
+            ("Lexer", "Lexer"), ("Source", "Source"), ("Statement", "Statement"), ("Surface", "Surface"),
+            ("Scenario", "Scenario"),
+        ] {
+            if code.contains(&format!("{alias}.")) {
+                imports.push_str(&format!("use Preservation.{module} as {alias}\n"));
+            }
+        }
+        std::fs::write(&self.path, format!("{imports}{}", self.text))
+            .map_err(|error| format!("{}: {error}", self.path.display()))
+    }
+
+    pub fn contract(self, spec: &Specification<'_>) -> Result<(), String> {
+        if spec.program.is_empty() {
+            self.rules(&spec.policy)
+        } else {
+            self.typed(spec, None)
+        }
+    }
+
+    pub fn typed(mut self, spec: &Specification<'_>, selected: Option<&str>) -> Result<(), String> {
+        self.request(selected.unwrap_or(""), &[]);
+        let mut schema = "cond (Expr.same sort \"Bool\") Statement.truth Statement.quantity".to_string();
+        for entity in &spec.program.entities {
+            let name = &entity.name;
+            self.text.push_str(&format!("abbrev pub schema_before_{name} : Statement.Schema\nschema_before_{name} sort = {schema}\n\n"));
+            self.text.push_str(&shape(entity));
+            schema = format!("cond (Expr.same sort {name:?}) shape_{name} (schema_before_{name} sort)");
+        }
+        self.text.push_str(&format!("abbrev pub schema : Statement.Schema
+schema sort = {schema}
+
+abbrev pub exports : Compiler.Exports (Source.typed source) schema
+exports = {}
+", self.exports));
+        let (artifact, checks) = if selected.is_some() {
+            ("Compiler.decision schema exports Target.answer__value", ", refl, refl")
+        } else {
+            ("Compiler.predicates schema exports", "")
+        };
+        let proof = format!("record {{ holds = (refl, {}{checks}); }}", self.obligations);
+        self.certify(artifact, &proof)
+    }
+}

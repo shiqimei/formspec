@@ -1,0 +1,61 @@
+from Prim.Native.Nat use ℕ
+from Prim.Native.String use String
+from std.Bool use Bool, true
+from std.Path use ap, subst, ◌≡◌
+from Preservation.Expression use Definitions, Expr, Value, amount, empty, entry, flag, number, boolean,
+    preservation, read, run
+
+pub record Shape : Type 1 where
+  pub carrier : Type 0
+  pub pack : carrier → Value
+  pub unpack : Value → carrier
+  pub inverse : (item : carrier) → unpack (pack item) ≡ item
+
+abbrev pub truth : Shape
+truth = record { carrier = Bool; pack = flag; unpack = boolean; inverse = λ value _. value }
+
+abbrev pub quantity : Shape
+quantity = record { carrier = ℕ; pack = amount; unpack = number; inverse = λ value _. value }
+
+abbrev pub Schema : Type 1
+Schema = String → Shape
+
+pub data Binders : Type 0 where
+  end : Binders
+  universal : String → String → Binders → Binders
+  existential : String → String → Expr → Binders → Binders
+
+abbrev pub Interpreter : Type 0
+Interpreter = Expr → Value → Value
+
+abbrev pub statement : Binders → Schema → Interpreter → Expr → Value → Type 0
+statement end _ evaluate body context = boolean (evaluate body context) ≡ true
+statement (universal name sort rest) schema evaluate body context =
+    (value : (schema sort).carrier) →
+    statement rest schema evaluate body (entry name ((schema sort).pack value) context)
+statement (existential name sort _ rest) schema evaluate body context =
+    (value : (schema sort).carrier) ×
+    statement rest schema evaluate body (entry name ((schema sort).pack value) context)
+
+abbrev pub choices : (binders : Binders) (schema : Schema) (evaluate : Interpreter)
+    (body : Expr) (context : Value) → statement binders schema evaluate body context → Type 0
+choices end _ _ _ _ _ = Unit
+choices (universal name sort rest) schema evaluate body context proof =
+    (value : (schema sort).carrier) →
+    choices rest schema evaluate body (entry name ((schema sort).pack value) context) (proof value)
+choices (existential name sort witness rest) schema evaluate body context proof =
+    (proof.0 ≡ (schema sort).unpack (evaluate witness context)) ×
+    choices rest schema evaluate body (entry name ((schema sort).pack proof.0) context) proof.1
+
+abbrev pub Verified : Binders → Schema → Expr → Interpreter → Type 0
+Verified binders schema body evaluate =
+    (proof : statement binders schema evaluate body empty) × choices binders schema evaluate body empty proof
+
+pub statement_preservation : (program : Definitions) (binders : Binders) (schema : Schema) (body : Expr)
+    → statement binders schema (run program) body empty ≡ statement binders schema (read program) body empty
+statement_preservation program binders schema body =
+    ap (λ interpreter. statement binders schema interpreter body empty) (preservation program)
+
+pub validate : (program : Definitions) (binders : Binders) (schema : Schema) (body : Expr)
+    → Verified binders schema body (run program) → Verified binders schema body (read program)
+validate program binders schema body = subst (Verified binders schema body) (preservation program)

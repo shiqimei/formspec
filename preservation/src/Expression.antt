@@ -1,0 +1,199 @@
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌
+from Prim.Native.Char use code
+from Prim.Native.String use String, compare, [], ◌∷◌
+from native.Compare use is_eq
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, beq, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Path use ap, ap₂, fun_ext, refl, ◌∙◌, ◌≡◌
+
+abbrev pub same : String → String → Bool
+same first second = is_eq (compare first second)
+
+abbrev pub decimal : String → ℕ → ℕ
+decimal [] acc = acc
+decimal (digit ∷ rest) acc = decimal rest (10 * acc + (code digit - 48))
+
+pub data Value : Type 0 where
+  flag : Bool → Value
+  amount : ℕ → Value
+  empty : Value
+  entry : String → Value → Value → Value
+
+abbrev pub boolean : Value → Bool
+boolean (flag value) = value
+boolean _ = false
+
+abbrev pub number : Value → ℕ
+number (amount value) = value
+number _ = 0
+
+abbrev pub lookup : Value → String → Value
+lookup (entry key item rest) name = cond (same key name) item (lookup rest name)
+lookup _ _ = empty
+
+abbrev pub first : Value → Value
+first (entry _ item _) = item
+first _ = empty
+
+abbrev pub tail : Value → Value
+tail (entry _ _ rest) = rest
+tail _ = empty
+
+pub data Names : Type 0 where
+  done : Names
+  bind : String → String → Names → Names
+
+abbrev pub assign : Names → Value → Value
+assign done _ = empty
+assign (bind name _ rest) values = entry name (first values) (assign rest (tail values))
+
+pub data Operator : Type 0 where
+  conjunction disjunction implies equal unequal less at_most greater at_least : Operator
+
+abbrev equal_values : Value → Value → Bool
+equal_values (flag left) right = beq left (boolean right)
+equal_values left right = eqb (number left) (number right)
+
+abbrev pub meaning : Operator → Value → Value → Bool
+meaning conjunction left right = cond (boolean left) (boolean right) false
+meaning disjunction left right = cond (boolean left) true (boolean right)
+meaning implies left right = cond (boolean left) (boolean right) true
+meaning equal left right = equal_values left right
+meaning unequal left right = not (equal_values left right)
+meaning less left right = ltb (number left) (number right)
+meaning at_most left right = leb (number left) (number right)
+meaning greater left right = not (leb (number left) (number right))
+meaning at_least left right = not (ltb (number left) (number right))
+
+abbrev pub lower : Operator → Value → Value → Bool
+lower conjunction left right = boolean left && boolean right
+lower disjunction left right = boolean left || boolean right
+lower implies left right = not (boolean left) || boolean right
+lower equal left right = equal_values left right
+lower unequal left right = not (equal_values left right)
+lower less left right = ltb (number left) (number right)
+lower at_most left right = leb (number left) (number right)
+lower greater left right = ltb (number right) (number left)
+lower at_least left right = leb (number right) (number left)
+
+pub operator_preservation : (operator : Operator) (left right : Value)
+    → lower operator left right ≡ meaning operator left right
+operator_preservation conjunction left right = grind
+operator_preservation disjunction left right = grind
+operator_preservation implies left right = grind
+operator_preservation equal left right = refl
+operator_preservation unequal left right = refl
+operator_preservation less left right = refl
+operator_preservation at_most left right = refl
+operator_preservation greater left right = grind
+operator_preservation at_least left right = grind
+
+pub data Expr : Type 0 where
+  literal : Bool → Expr
+  natural : String → Expr
+  variable : String → Expr
+  group : Expr → Expr
+  negate : Expr → Expr
+  binary : Operator → Expr → Expr → Expr
+  invoke : String → Expr → Expr
+  construct : String → Expr → Expr
+  project : Expr → String → Expr
+  finish : Bool → Expr
+  argument : String → Expr → Expr → Expr
+
+abbrev pub Library : Type 0
+Library = String → Value → Value
+
+abbrev pub evaluate : Expr → Library → Value → Value
+evaluate (literal truth) _ _ = flag truth
+evaluate (natural digits) _ _ = amount (decimal digits 0)
+evaluate (variable name) _ context = lookup context name
+evaluate (group inner) functions context = evaluate inner functions context
+evaluate (negate inner) functions context = flag (not (boolean (evaluate inner functions context)))
+evaluate (binary operator left right) functions context =
+    flag (meaning operator (evaluate left functions context) (evaluate right functions context))
+evaluate (invoke name arguments) functions context = functions name (evaluate arguments functions context)
+evaluate (construct _ fields) functions context = evaluate fields functions context
+evaluate (project inner name) functions context = lookup (evaluate inner functions context) name
+evaluate (finish _) _ _ = empty
+evaluate (argument name item rest) functions context =
+    entry name (evaluate item functions context) (evaluate rest functions context)
+
+abbrev pub Code : Type 0
+Code = Library → Value → Value
+
+abbrev pub compile : Expr → Code
+compile (literal truth) = λ _ _. flag truth
+compile (natural digits) = λ _ _. amount (decimal digits 0)
+compile (variable name) = λ _ context. lookup context name
+compile (group inner) = compile inner
+compile (negate inner) = λ functions context. flag (not (boolean (compile inner functions context)))
+compile (binary operator left right) = λ functions context.
+    flag (lower operator (compile left functions context) (compile right functions context))
+compile (invoke name arguments) = λ functions context. functions name (compile arguments functions context)
+compile (construct _ fields) = compile fields
+compile (project inner name) = λ functions context. lookup (compile inner functions context) name
+compile (finish _) = λ _ _. empty
+compile (argument name item rest) = λ functions context.
+    entry name (compile item functions context) (compile rest functions context)
+
+pub expression_preservation : (term : Expr) (functions : Library) (context : Value)
+    → compile term functions context ≡ evaluate term functions context
+expression_preservation (literal _) _ _ = refl
+expression_preservation (natural _) _ _ = refl
+expression_preservation (variable _) _ _ = refl
+expression_preservation (group inner) functions context = expression_preservation inner functions context
+expression_preservation (negate inner) functions context =
+    ap (λ value. flag (not (boolean value))) (expression_preservation inner functions context)
+expression_preservation (binary operator left right) functions context =
+    ap flag (operator_preservation operator (compile left functions context) (compile right functions context)
+      ∙ ap₂ (meaning operator) (expression_preservation left functions context)
+          (expression_preservation right functions context))
+expression_preservation (invoke name arguments) functions context =
+    ap (functions name) (expression_preservation arguments functions context)
+expression_preservation (construct _ fields) functions context = expression_preservation fields functions context
+expression_preservation (project inner name) functions context =
+    ap (λ fields. lookup fields name) (expression_preservation inner functions context)
+expression_preservation (finish _) _ _ = refl
+expression_preservation (argument name item rest) functions context =
+    ap₂ (entry name) (expression_preservation item functions context) (expression_preservation rest functions context)
+
+pub data Definitions : Type 0 where
+  start : Definitions
+  define : Definitions → String → Names → Expr → Definitions
+
+abbrev pub extend : Library → String → Names → Code → Library
+extend prior key parameters body name values =
+    cond (same name key) (body prior (assign parameters values)) (prior name values)
+
+abbrev pub interpret : Definitions → Library
+interpret start = λ _ _. empty
+interpret (define prior key parameters body) = extend (interpret prior) key parameters (evaluate body)
+
+abbrev pub link : Definitions → Library
+link start = λ _ _. empty
+link (define prior key parameters body) = extend (link prior) key parameters (compile body)
+
+pub program_preservation : (program : Definitions) → link program ≡ interpret program
+program_preservation start = refl
+program_preservation (define prior key parameters body) =
+    ap₂ (λ functions code_body. extend functions key parameters code_body)
+      (program_preservation prior)
+      (fun_ext λ functions. fun_ext λ context. expression_preservation body functions context)
+
+abbrev pub run : Definitions → Expr → Value → Value
+run program term = compile term (link program)
+
+abbrev pub read : Definitions → Expr → Value → Value
+read program term = evaluate term (interpret program)
+
+pub preservation : (program : Definitions) → run program ≡ read program
+preservation program = fun_ext λ term. fun_ext λ context.
+    expression_preservation term (link program) context
+    ∙ ap (λ functions. evaluate term functions context) (program_preservation program)
+
+pub validate : (program : Definitions) (term : Expr) (context : Value) (actual : Bool)
+    → flag actual ≡ run program term context
+    → flag actual ≡ read program term context
+validate program term context actual checked =
+    checked ∙ ap (λ interpreter. interpreter term context) (preservation program)

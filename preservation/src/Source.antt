@@ -1,0 +1,150 @@
+from Prim.Native.String use String, ◌++◌
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Path use ◌≡◌
+from Preservation.Expression use Definitions, Expr, Names, define, finish, invoke, same, start
+from Preservation.Statement use Binders
+from Preservation.Surface use Action, Actions, Declaration, ask, clause, complete, entity, given, input, next,
+    predicate, quantity, report, scenario, spell, theorem, wrap
+from Preservation.Evidence use Keys, Policy, active, stop
+use Preservation.Evidence as Evidence
+from Preservation.Lexer use tokens
+
+pub data Book : Type 0 where
+  blank : Book
+  file : Book → String → String → Book
+  add : Book → Declaration → Book
+
+pub data Files : Type 0 where
+  no_files : Files
+  document : String → Files → Files
+
+abbrev pub originals : Book → Files → Files
+originals blank rest = rest
+originals (file prior raw _) rest = originals prior (document raw rest)
+originals (add prior _) rest = originals prior rest
+
+abbrev pub Parses : Book → String → Type 0
+Parses blank suffix = suffix ≡ ""
+Parses (file prior raw name) suffix = (tokens raw ≡ wrap name suffix) × Parses prior ""
+Parses (add prior declaration) suffix = Parses prior (spell declaration ++ suffix)
+
+abbrev typed_item : Declaration → Bool
+typed_item (entity _ _) = true
+typed_item (quantity _) = true
+typed_item (predicate _ _ _) = true
+typed_item (theorem _ _ _) = true
+typed_item _ = false
+
+abbrev pub is_typed : Book → Bool
+is_typed blank = false
+is_typed (file prior _ _) = is_typed prior
+is_typed (add prior item) = typed_item item || is_typed prior
+
+pub data Module : Type 0 where
+  base : Module
+  function : Module → String → Names → Expr → Module
+  property : Module → Binders → Expr → Module
+
+abbrev declare : Declaration → Module → Module
+declare (predicate name params body) prior = function prior name params body
+declare (theorem _ binders body) prior = property prior binders body
+declare _ prior = prior
+
+abbrev pub typed : Book → Module
+typed blank = base
+typed (file prior _ _) = typed prior
+typed (add prior declaration) = declare declaration (typed prior)
+
+abbrev pub definitions : Module → Definitions
+definitions base = start
+definitions (function prior name params body) = define (definitions prior) name params body
+definitions (property prior _ _) = definitions prior
+
+abbrev question : Declaration → String → String
+question (ask name) _ = name
+question _ prior = prior
+
+abbrev pub query : Book → String
+query blank = ""
+query (file prior _ _) = query prior
+query (add prior declaration) = question declaration (query prior)
+
+abbrev arguments : Actions → Expr
+arguments complete = finish false
+arguments (next (given values) _) = values
+arguments (next _ rest) = arguments rest
+
+abbrev example : Declaration → String → Expr → Expr
+example (scenario name entries) selected prior = cond (same name selected) (arguments entries) prior
+example _ _ prior = prior
+
+abbrev pub instance : Book → String → Expr
+instance blank _ = finish false
+instance (file prior _ _) selected = instance prior selected
+instance (add prior declaration) selected = example declaration selected (instance prior selected)
+
+abbrev pub call : Book → String → Expr
+call book selected = invoke (query book) (instance book selected)
+
+abbrev admit_report : Action → Keys → Policy → Policy
+admit_report (report proposed name premises head) selected = active selected proposed name premises head
+admit_report _ _ = λ rest. rest
+
+abbrev reports : Actions → Keys → Policy → Policy
+reports complete _ rest = rest
+reports (next item remaining) selected rest = admit_report item selected (reports remaining selected rest)
+
+abbrev local : Declaration → String → Keys → Policy → Policy
+local (scenario name entries) chosen selected rest = cond (same name chosen) (reports entries selected rest) rest
+local _ _ _ rest = rest
+
+abbrev locals : Book → String → Keys → Policy → Policy
+locals blank _ _ rest = rest
+locals (file prior _ _) chosen selected rest = locals prior chosen selected rest
+locals (add prior declaration) chosen selected rest =
+    locals prior chosen selected (local declaration chosen selected rest)
+
+abbrev global : Declaration → Keys → Policy → Policy
+global (clause item) selected = admit_report item selected
+global _ _ = λ rest. rest
+
+abbrev globals : Book → Keys → Policy → Policy
+globals blank _ rest = rest
+globals (file prior _ _) selected rest = globals prior selected rest
+globals (add prior declaration) selected rest = globals prior selected (global declaration selected rest)
+
+abbrev pub evidence : Book → String → Keys → Policy
+evidence book chosen selected = globals book selected (locals book chosen selected stop)
+
+abbrev external : Declaration → (String → Bool) → Policy → Policy
+external (input name) values rest = Evidence.input (values name) name rest
+external _ _ rest = rest
+
+abbrev inputs : Book → (String → Bool) → Policy → Policy
+inputs blank _ rest = rest
+inputs (file prior _ _) values rest = inputs prior values rest
+inputs (add prior declaration) values rest = inputs prior values (external declaration values rest)
+
+abbrev pub contract : Book → (String → Bool) → Policy
+contract book values = inputs book values (globals book Evidence.none stop)
+
+abbrev obligation : Declaration → (String → Type 1) → Type 1 → Type 1
+obligation (ask name) check prior = prior × check name
+obligation _ _ prior = prior
+
+abbrev pub Questions : Book → (String → Type 1) → Type 1
+Questions blank _ = Unit
+Questions (file prior _ _) check = Questions prior check
+Questions (add prior declaration) check = obligation declaration check (Questions prior check)
+
+mod _ (Before After : String → Type 1) (convert : (name : String) → Before name → After name) where
+  map_item : (item : Declaration) (Prior Result : Type 1) → (Prior → Result)
+      → obligation item Before Prior → obligation item After Result
+  map_item (ask name) _ _ earlier proof = (earlier proof.0, convert name proof.1)
+  map_item _ _ _ earlier proof = earlier proof
+
+  pub map_questions : (source : Book) → Questions source Before → Questions source After
+  map_questions blank _ = tt
+  map_questions (file prior _ _) proofs = map_questions prior proofs
+  map_questions (add prior item) proofs =
+      map_item item (Questions prior Before) (Questions prior After) (map_questions prior) proofs

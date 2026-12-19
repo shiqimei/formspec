@@ -139,7 +139,7 @@ impl Program<'_> {
 
     pub fn certificate(&self, query: &str, instance: &Instance) -> String {
         antt_module(&format!(
-            "{}\npub answer_{query} : {} ≡ {}\nanswer_{query} = refl\n",
+            "{}\nabbrev pub answer__value : Bool\nanswer__value = {}\n\npub answer_{query} : answer__value ≡ {}\nanswer_{query} = refl\n",
             self.module, instance.call, instance.answer
         ))
     }
@@ -282,7 +282,8 @@ impl Program<'_> {
                 proof = format!("λ {argument}. {proof}");
             }
         }
-        self.module.push_str(&format!("\npub {name} : {statement}\n{name} = {proof}\n"));
+        let exposure = if existential.contains(&true) { "abbrev " } else { "" };
+        self.module.push_str(&format!("\n{exposure}pub {name} : {statement}\n{name} = {proof}\n"));
         self.theorems.push(Theorem { name, description, statement: formula, witnesses: examples });
         Ok(())
     }

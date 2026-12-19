@@ -10,7 +10,9 @@ mod knowledge;
 mod seed;
 mod spec;
 mod syntax;
+mod translation;
 mod typed;
+mod validation;
 
 use knowledge::{Evaluation, Evidence};
 use spec::{Case, Specification};
@@ -19,6 +21,8 @@ const USAGE: &str = "Usage: formspec [--case NAME] [--emit-antt PATH] [--assume 
        formspec --describe FILE.spec...       Print a JSON description of the specification
        formspec --list-cases FILE.spec
        formspec --emit-contract PATH FILE.spec...
+       formspec --preservation LIBRARY --emit-contract NAME.antt FILE.spec...
+       formspec --preservation LIBRARY --emit-antt NAME.antt [--case NAME] FILE.spec...
        formspec --bootstrap FILE.spec         Check and regenerate a language definition
        formspec --language FILE.spec ...      Use a generated language for any operation";
 
@@ -63,6 +67,7 @@ fn run_case(
     assumptions: &[String],
     output: Option<&String>,
     extra_evidence: bool,
+    validation: Option<validation::Validation>,
 ) -> Result<(), String> {
     let query = spec.policy.queries.first().ok_or("missing case question")?;
     let language = spec.program.judgments.ok_or("missing language definition")?;
@@ -76,6 +81,9 @@ fn run_case(
             let module = spec.program.certificate(query, instance);
             std::fs::write(path, module).map_err(|error| format!("{path}: {error}"))?;
         }
+        if let Some(check) = validation {
+            check.typed(spec, Some(&case.name))?;
+        }
         println!("{query}: {status}");
     } else {
         let world = case.knowledge(&spec.policy)?;
@@ -86,6 +94,9 @@ fn run_case(
         case.check(language, assumptions, extra_evidence, evaluation.status(query))?;
         if let Some(path) = output {
             evaluation.certificate(path).map_err(|error| format!("{path}: {error}"))?;
+        }
+        if let Some(check) = validation {
+            check.scenario(&evaluation, &case.name, assumptions)?;
         }
         report(&evaluation);
     }
@@ -98,6 +109,7 @@ fn run() -> Result<(), String> {
     let mut assumptions = Vec::new();
     let mut output = None;
     let mut contract = false;
+    let mut preservation = None;
     let mut selected = None;
     let mut list = false;
     let mut describe = false;
@@ -113,6 +125,12 @@ fn run() -> Result<(), String> {
                 output = Some(args.next().ok_or_else(|| format!("{arg} needs a file path"))?);
             }
             "--list-cases" => list = true,
+            "--preservation" => {
+                if preservation.is_some() {
+                    return Err("choose one AnTT library for validation".to_string());
+                }
+                preservation = Some(args.next().ok_or("--preservation needs an AnTT library name")?);
+            }
             "--describe" => describe = true,
             "--bootstrap" => bootstrap = true,
             "--language" => {
@@ -130,7 +148,7 @@ fn run() -> Result<(), String> {
             "--assume" => assumptions.push(args.next().ok_or("--assume needs a suggestion id")?),
             "--help" => {
                 if output.is_some() || !inputs.is_empty() || !assumptions.is_empty() || selected.is_some()
-                    || list || describe || bootstrap || language_path.is_some() || args.next().is_some() {
+                    || list || describe || bootstrap || preservation.is_some() || language_path.is_some() || args.next().is_some() {
                     return Err(USAGE.to_string());
                 }
                 println!("{USAGE}");
@@ -140,7 +158,7 @@ fn run() -> Result<(), String> {
             _ => inputs.push(arg),
         }
     }
-    if inputs.is_empty() {
+    if inputs.is_empty() || (preservation.is_some() && output.is_none()) {
         return Err(USAGE.to_string());
     }
     if let Some(path) = &output {
@@ -148,9 +166,9 @@ fn run() -> Result<(), String> {
             return Err(format!("'{path}' cannot be both an input and an output"));
         }
     }
-    let language = if let Some(path) = language_path {
-        let source = std::fs::read_to_string(&path).map_err(|error| format!("{path}: {error}"))?;
-        bootstrap::load(&path, &source)?
+    let language = if let Some(path) = &language_path {
+        let source = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+        bootstrap::load(path, &source)?
     } else {
         bootstrap::load("formspec.spec", include_str!("formspec.spec"))?
     };
@@ -174,6 +192,13 @@ fn run() -> Result<(), String> {
     }
     let spec = Specification::compile(&documents, Some(&language.program))?;
     let extra_evidence = !standalone && spec.policy.clauses.iter().any(|clause| clause.premises.is_empty());
+    let validation = if let Some(library) = preservation {
+        Some(validation::Validation::new(
+            &library, output.as_ref().unwrap(), language_path.as_deref(), &sources, &documents,
+        )?)
+    } else {
+        None
+    };
     if list || describe {
         if output.is_some() || selected.is_some() || !assumptions.is_empty() || (list && describe) {
             return Err(USAGE.to_string());
@@ -190,13 +215,16 @@ fn run() -> Result<(), String> {
         }
         let path = output.unwrap();
         let module = if spec.program.is_empty() { spec.policy.contract()? } else { spec.program.module() };
+        if let Some(check) = validation {
+            check.contract(&spec)?;
+        }
         return std::fs::write(&path, module).map_err(|error| format!("{path}: {error}"));
     }
     let evidence = Evidence::compile(&language.program)?;
     if let Some(name) = selected {
         let case = spec.cases.iter().find(|scenario| scenario.name == name)
             .ok_or_else(|| format!("unknown case '{name}'"))?;
-        return run_case(&spec, &evidence, case, &assumptions, output.as_ref(), extra_evidence);
+        return run_case(&spec, &evidence, case, &assumptions, output.as_ref(), extra_evidence, validation);
     }
     if !spec.cases.is_empty() {
         if output.is_some() || !assumptions.is_empty() {
@@ -204,7 +232,7 @@ fn run() -> Result<(), String> {
         }
         for case in &spec.cases {
             println!("case {}", case.name);
-            run_case(&spec, &evidence, case, &[], None, extra_evidence)?;
+            run_case(&spec, &evidence, case, &[], None, extra_evidence, None)?;
         }
         return Ok(());
     }
@@ -213,6 +241,9 @@ fn run() -> Result<(), String> {
             return Err("typed specifications cannot assume suggestions".to_string());
         }
         if let Some(path) = output {
+            if let Some(check) = validation {
+                check.typed(&spec, None)?;
+            }
             return std::fs::write(&path, spec.program.module()).map_err(|error| format!("{path}: {error}"));
         }
         println!("{}", spec.program.module());
@@ -221,6 +252,9 @@ fn run() -> Result<(), String> {
     let evaluation = spec.policy.evaluate(&assumptions, &evidence)?;
     if let Some(path) = output {
         evaluation.certificate(&path).map_err(|error| format!("{path}: {error}"))?;
+        if let Some(check) = validation {
+            check.scenario(&evaluation, "", &assumptions)?;
+        }
     }
     report(&evaluation);
     Ok(())

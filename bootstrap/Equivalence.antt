@@ -1,0 +1,7 @@
+use Bootstrap.LanguageProof as Original
+use Bootstrap.RegeneratedProof as Generated
+use Preservation.Bootstrap as Check
+from std.Path use refl
+
+pub preservation : Check.Equivalent Original.source Generated.source
+preservation = (Original.parsed, Generated.parsed, refl, refl)

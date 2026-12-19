@@ -1,0 +1,114 @@
+from Prim.Native.String use String
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌||◌
+from std.Path use refl, ◌≡◌
+from Preservation.Expression use same
+use FormSpec
+
+pub data Keys : Type 0 where
+  none : Keys
+  key : String → Keys → Keys
+
+abbrev pub contains : Keys → String → Bool
+contains none _ = false
+contains (key name rest) query = same name query || contains rest query
+
+pub data Policy : Type 0 where
+  stop : Policy
+  rule : Keys → String → Policy → Policy
+  input : Bool → String → Policy → Policy
+
+abbrev pub active : Keys → Bool → String → Keys → String → Policy → Policy
+active selected proposed name premises head rest =
+    cond (not proposed || contains selected name) (rule premises head rest) rest
+
+abbrev pub World {level} : Type (level + 1)
+World = String → Type level
+
+abbrev pub Holds {level} : Keys → World {level} → Type level
+Holds none _ = Unit
+Holds (key claim rest) world = world claim × Holds rest world
+
+abbrev pub Closed {level} : Policy → World {level} → Type level
+Closed stop _ = Unit
+Closed (rule premises head rest) world = (Holds premises world → world head) × Closed rest world
+Closed (input value head rest) world = (value ≡ true → world head) × Closed rest world
+
+abbrev pub Follows : Policy → String → Type 1
+Follows policy claim = (world : World {0}) → Closed policy world → world claim
+
+specialize : (premises : Keys) (policy : Policy) (world : World {0}) → Closed policy world
+    → Holds premises (Follows policy) → Holds premises world
+specialize none _ _ _ _ = tt
+specialize (key _ rest) policy world closed proofs =
+    (proofs.0 world closed, specialize rest policy world closed proofs.1)
+
+lift_rules : (fragment policy : Policy)
+    → ((world : World {0}) → Closed policy world → Closed fragment world)
+    → Closed fragment (Follows policy)
+lift_rules stop _ _ = tt
+lift_rules (rule premises _ rest) policy include =
+    (λ proofs world closed. (include world closed).0 (specialize premises policy world closed proofs),
+     lift_rules rest policy λ world closed. (include world closed).1)
+lift_rules (input _ _ rest) policy include =
+    (λ fact world closed. (include world closed).0 fact,
+     lift_rules rest policy λ world closed. (include world closed).1)
+
+pub closure : (policy : Policy) → Closed policy (Follows policy)
+closure policy = lift_rules policy policy λ _ closed. closed
+
+pub least : (policy : Policy) (world : World {0}) → Closed policy world
+    → (claim : String) → Follows policy claim → world claim
+least _ world closed _ proof = proof world closed
+
+abbrev pub Exact : Policy → String → Bool → Type 1
+Exact policy claim result = ((result ≡ true) → Follows policy claim) × (Follows policy claim → result ≡ true)
+
+pub validate : (policy : Policy) (world : World {0}) (claim : String) (result : Bool)
+    → Closed policy world → (world claim → result ≡ true)
+    → ((target : World {0}) → Closed policy target → result ≡ true → target claim)
+    → Exact policy claim result
+validate policy world claim result closed decode derive =
+    (λ proof target premises. derive target premises proof,
+     λ follows. decode (least policy world closed claim follows))
+
+pub either : {Goal : Type 0} (left right : Bool)
+    → (left ≡ true → Goal) → (right ≡ true → Goal) → (left || right) ≡ true → Goal
+either true _ first _ _ = first refl
+either false _ _ second proof = second proof
+
+pub absent : {Goal : Type 0} → false ≡ true → Goal
+absent proof = absurd (false≢true proof)
+
+pub record Models (policy : Policy) (Model : Type 1) : Type 1 where
+  pub embed : (world : World {0}) → Closed policy world → Model
+  pub project : Model → World {0}
+  pub valid : (model : Model) → Closed policy (project model)
+
+abbrev pub Equivalent : Type 1 → Type 1 → Type 1
+Equivalent source target = (source → target) × (target → source)
+
+pub model_preservation : (policy : Policy) (Model : Type 1) (models : Models policy Model)
+    (claim : String) (field : Model → Type 0)
+    → ((world : World {0}) (closed : Closed policy world) → field (models.embed world closed) → world claim)
+    → ((model : Model) → models.project model claim → field model)
+    → Equivalent (Follows policy claim) (FormSpec.Entails Model field)
+model_preservation policy Model models claim field forward backward =
+    (λ follows model. backward model (follows (models.project model) (models.valid model)),
+     λ proof world closed. forward world closed (proof (models.embed world closed)))
+
+mod _ {positive negative pos neg : Type 1} where
+  pub supported : Equivalent positive pos → Equivalent negative neg
+      → FormSpec.supported pos neg → FormSpec.supported positive negative
+  supported first second proof = (first.1 proof.0, λ refute. proof.1 (second.0 refute))
+
+  pub opposed : Equivalent positive pos → Equivalent negative neg
+      → FormSpec.opposed pos neg → FormSpec.opposed positive negative
+  opposed first second proof = (λ refute. proof.0 (first.0 refute), second.1 proof.1)
+
+  pub unknown : Equivalent positive pos → Equivalent negative neg
+      → FormSpec.unknown pos neg → FormSpec.unknown positive negative
+  unknown first second proof = (λ refute. proof.0 (first.0 refute), λ refute. proof.1 (second.0 refute))
+
+  pub conflict : Equivalent positive pos → Equivalent negative neg
+      → FormSpec.conflict pos neg → FormSpec.conflict positive negative
+  conflict first second proof = (first.1 proof.0, second.1 proof.1)

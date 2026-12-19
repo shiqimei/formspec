@@ -1,0 +1,155 @@
+from Prim.Native.String use String
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from Preservation.Expression use Expr, Names, Operator, argument, binary, bind, conjunction,
+    construct, disjunction, done, equal, finish, group, implies, invoke, literal, natural,
+    negate, project, same, unequal, variable
+from Preservation.Source use Book, add, blank, call, file
+from Preservation.Statement use Binders, end, existential, universal
+from Preservation.Surface use Declaration, Fields, entity, field, last, predicate, quantity, scenario, theorem
+
+abbrev resolve : Names → String → String
+resolve done _ = ""
+resolve (bind name sort rest) query = cond (same name query) sort (resolve rest query)
+
+abbrev fields : Fields → Names
+fields last = done
+fields (field name sort _ rest) = bind name sort (fields rest)
+
+abbrev number_decl : Declaration → String → Bool
+number_decl (quantity name) query = same name query
+number_decl _ _ = false
+
+abbrev numeric : Book → String → Bool
+numeric blank sort = same sort "Nat" || same sort "Money" || same sort "number"
+numeric (file prior _ _) sort = numeric prior sort
+numeric (add prior item) sort = number_decl item sort || numeric prior sort
+
+abbrev signature : Declaration → Bool → String → Names → Names
+signature (entity name members) false query prior = cond (same name query) (fields members) prior
+signature (predicate name params _) true query prior = cond (same name query) params prior
+signature _ _ _ prior = prior
+
+abbrev find : Book → Bool → String → Names
+find blank _ _ = done
+find (file prior _ _) function name = find prior function name
+find (add prior item) function name = signature item function name (find prior function name)
+
+abbrev nonempty : Names → Bool
+nonempty done = false
+nonempty (bind _ _ _) = true
+
+abbrev known : Book → String → Bool
+known book sort = same sort "Bool" || nonempty (find book false sort) ||
+    not (same sort "number") && numeric book sort
+
+abbrev available : Names → String → Bool
+available scope name = same (resolve scope name) "" && not (same name "true" || same name "false" ||
+    same name "forall" || same name "exists" || same name "witness")
+
+abbrev valid_names : Names → Book → Bool
+valid_names done _ = true
+valid_names (bind name sort rest) book = available rest name && known book sort && valid_names rest book
+
+abbrev compatible : Book → String → String → Bool
+compatible book expected actual =
+    same expected actual || same actual "number" && numeric book expected
+
+abbrev arguments : Names → Names → Book → Bool
+arguments done done _ = true
+arguments (bind _ expected more) (bind label actual rest) book =
+    same label "" && compatible book expected actual && arguments more rest book
+arguments _ _ _ = false
+
+abbrev covered : Names → Names → Bool
+covered done _ = true
+covered (bind name _ rest) assignments =
+    not (same (resolve assignments name) "") && covered rest assignments
+
+abbrev assignments : Names → Names → Book → Bool
+assignments done _ _ = true
+assignments (bind name sort rest) members book =
+    same (resolve rest name) "" && compatible book (resolve members name) sort && assignments rest members book
+
+abbrev operands : Operator → Bool → Bool → Bool
+operands conjunction booleans _ = booleans
+operands disjunction booleans _ = booleans
+operands implies booleans _ = booleans
+operands equal booleans numbers = booleans || numbers
+operands unequal booleans numbers = booleans || numbers
+operands _ _ numbers = numbers
+
+abbrev result : Book → Operator → String → String → String
+result book operator left right =
+    cond (operands operator (same left "Bool" && same right "Bool")
+      (numeric book left && numeric book right && (compatible book left right || compatible book right left))) "Bool" ""
+
+pub data Inferred : Type 0 where
+  scalar : String → Inferred
+  sequence : Names → Inferred
+
+abbrev sort_of : Inferred → String
+sort_of (scalar sort) = sort
+sort_of (sequence _) = ""
+
+abbrev append : String → String → Inferred → Inferred
+append name sort (sequence rest) = cond (same sort "") (scalar "") (sequence (bind name sort rest))
+append _ _ (scalar _) = scalar ""
+
+abbrev apply : Book → String → Inferred → String
+apply _ _ (scalar _) = ""
+apply book name (sequence actual) =
+    let params = find book true name in
+    cond (nonempty params && arguments params actual book) "Bool" ""
+
+abbrev build : Book → String → Inferred → String
+build _ _ (scalar _) = ""
+build book name (sequence actual) =
+    let members = find book false name in
+    cond (nonempty members && covered members actual && assignments actual members book) name ""
+
+abbrev pub infer : Expr → Book → Names → Inferred
+infer (literal _) _ _ = scalar "Bool"
+infer (natural _) _ _ = scalar "number"
+infer (variable name) _ scope = scalar (resolve scope name)
+infer (group inner) book scope = scalar (sort_of (infer inner book scope))
+infer (negate inner) book scope = scalar (cond (same (sort_of (infer inner book scope)) "Bool") "Bool" "")
+infer (binary operator left right) book scope =
+    scalar (result book operator (sort_of (infer left book scope)) (sort_of (infer right book scope)))
+infer (project value name) book scope = scalar (resolve (find book false (sort_of (infer value book scope))) name)
+infer (invoke name actual) book scope = scalar (apply book name (infer actual book scope))
+infer (construct name actual) book scope = scalar (build book name (infer actual book scope))
+infer (finish _) _ _ = sequence done
+infer (argument name item rest) book scope =
+    append name (sort_of (infer item book scope)) (infer rest book scope)
+
+abbrev property : Binders → Book → Names → Expr → Bool
+property end book scope body = same (sort_of (infer body book scope)) "Bool"
+property (universal name sort rest) book scope body =
+    known book sort && available scope name && property rest book (bind name sort scope) body
+property (existential name sort witness rest) book scope body =
+    known book sort && available scope name && compatible book sort (sort_of (infer witness book scope)) &&
+      property rest book (bind name sort scope) body
+
+abbrev check : Declaration → Book → Bool
+check (entity _ members) prior = nonempty (fields members) && valid_names (fields members) prior
+check (predicate _ params body) prior =
+    nonempty params && valid_names params prior && same (sort_of (infer body prior params)) "Bool"
+check (theorem _ binders body) prior = property binders prior done body
+check _ _ = true
+
+abbrev declarations : Book → Bool
+declarations blank = true
+declarations (file prior _ _) = declarations prior
+declarations (add prior item) = declarations prior && check item prior
+
+abbrev example : Declaration → Book → Bool
+example (scenario name _) book = same (sort_of (infer (call book name) book done)) "Bool"
+example _ _ = true
+
+abbrev cases : Book → Book → Bool
+cases blank _ = true
+cases (file prior _ _) book = cases prior book
+cases (add prior item) book = cases prior book && example item book
+
+abbrev pub well_typed : Book → Bool
+well_typed book = declarations book && cases book book

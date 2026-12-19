@@ -8,6 +8,9 @@ FormSpec is a requirements language written in Rattle. An agent translates
 the request into a single `requirements.spec` file. Review the types, decisions,
 properties and examples together, run the examples, then prove the properties
 and check the implementation against the generated AnTT contract.
+The checked build also proves that the contract preserves the executable
+meaning of the source. Run `make preservation` to check all four kinds
+of translation and try deliberately incorrect ones.
 
 Here is a runnable excerpt from [checkout](demos/delivery/requirements.spec).
 
@@ -78,7 +81,9 @@ reads the entire definition and regenerates a normalized `.spec`. That file
 starts the next round independently. `make bootstrap` requires identical
 definitions, identical AnTT contracts and matching results on the demos.
 It checks 12 language theorems and three cases with AnTT and both Core
-kernels. Inspect `build/formspec.json` and `bootstrap/build/check.log`.
+kernels. AnTT also checks that the original and regenerated definitions
+have equal normalized productions and executable declarations.
+Inspect `build/formspec.json` and `bootstrap/build/check.log`.
 
 The [language guide](GUIDE.md#defining-formspec) shows how to add a keyword
 without rebuilding the binary and how to make a witness proof fail. This
@@ -146,6 +151,8 @@ Human request → Agent-authored requirements.spec
                   └─ Types, predicates, theorems → AnTT contracts and proofs
                                                      ↓
                               Rattle implementation + bindings → checked ensures
+
+Original files + request → AnTT source semantics ← preservation proof → generated module
 ```
 
 1. The [parser](src/syntax.rt) runs the [grammar](src/formspec.spec).
@@ -168,6 +175,31 @@ pub fn free_delivery(domestic: bool, plus: bool, subtotal_cents: u32) -> (bool, 
     (free, !free)
 }
 ```
+
+## Check the compiler
+
+An incorrect compiler could reverse a comparison in a predicate that has
+no theorem about it. AnTT would still accept the resulting Boolean function.
+The [parcel example](checks/threshold.spec) makes this easy to try.
+
+```sh
+make prove SPEC=checks/threshold.spec
+make preservation
+```
+
+`make prove` imports the actual generated function and proves that
+`within(weight, limit)` agrees with the source for **every** weight and
+limit. `make preservation` changes the output to `limit <= weight`.
+The changed target passes its own checks. The preservation proof fails.
+The same command checks six more failures, including a substituted
+existential witness that still satisfies its theorem.
+
+The [compiler theorem](preservation/src/Compiler.antt) proves soundness of
+translation validation. Each checked compilation supplies the theorem's
+premises for the original files, selected case, assumptions and particular
+AnTT output. Both Core kernels recheck the result. See the
+[proof walkthrough](preservation/README.md) for the statement, artifacts
+and trust boundary.
 
 ### Reproduce a counterexample
 
@@ -222,14 +254,19 @@ another request into a reviewable `.spec` specification.
 - **Implementations.** Rattle checks the three total decision functions
   against the generated contracts through the bindings. It also checks
   [suggestion admission](src/kernel.rt) and [additional properties](demos/proofs/Lib.antt).
-- **Trust.** People review the translation, the input evidence and the
-  bindings. The FormSpec compiler has no proof of semantic preservation.
-  Arithmetic relies on the trusted AnTT `nat` extension. The upstream toolchain
+- **Compiler.** `make prove`, `make verify`, `make bootstrap` and `make demo`
+  require preservation certificates. Their guarantee applies to accepted
+  translations. Raw CLI emission, termination and completeness of the Rattle
+  implementation are outside this guarantee.
+- **Trust.** People review the requirements, the input evidence and the
+  bindings. Validation relies on the formal source semantics, the adapter
+  connecting files and AnTT names to those semantics, and AnTT's `nat`,
+  `char` and `string` extensions. The upstream toolchain
   has its own [trust assumptions](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56#security-considerations).
 
 ## Setup
 
-Use x86-64 Linux with AVX2, GNU Make, Bazelisk installed as `bazel`, GCC
+Use x86-64 Linux with AVX2, GNU Make, GNU sed, Bazelisk installed as `bazel`, GCC
 and rustup. FormSpec pins Bazel 9.3.1 and expects a sibling Rattle checkout.
 Start in the directory that will contain both repositories.
 
