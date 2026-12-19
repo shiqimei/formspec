@@ -1,8 +1,9 @@
+use crate::grammar::render;
 use crate::knowledge::Clause;
-use crate::spec::{Case, Specification};
+use crate::spec::{Case, Meaning, Specification};
 use crate::typed::Binding;
 
-fn quote(value: &str) -> String {
+pub fn quote(value: &str) -> String {
     let mut output = String::from("\"");
     for character in value.chars() {
         match character {
@@ -40,31 +41,10 @@ fn named(name: &str, description: &str) -> String {
     object(&[("name", quote(name)), ("description", quote(description))])
 }
 
-fn semantics(typed: bool) -> String {
-    let mut entries = vec![
-        ("description", quote("Context for human review. The formal expressions determine the result.")),
-        ("ask", quote("The decision to evaluate in each independent case.")),
-        ("expect", quote("An assertion about the first question. It supplies no evidence. An assuming entry applies only to that assumption.")),
-    ];
-    if typed {
-        entries.extend([
-            ("Bool", quote("A known truth value. True supports the question and false opposes it.")),
-            ("Nat", quote("A nonnegative integer. Named quantities are distinct types. Values use the declared units without conversion.")),
-            ("predicate", quote("A Boolean function. ! means negation, & means and, | means or, and -> means implication.")),
-            ("theorem", quote("A property to prove with AnTT. This description alone gives no proof verdict.")),
-            ("forall", quote("The property must hold for every value of the declared type.")),
-            ("exists", quote("At least one value of the declared type must satisfy the property.")),
-            ("witness", quote("One expression per existential, in declaration order. It can depend on earlier variables.")),
-        ]);
-    } else {
-        entries.extend([
-            ("input", quote("Each sign is independent. ! requires explicit negative evidence. Missing reports establish neither sign.")),
-            ("fact", quote("A confirmed report supplies evidence for a signed claim.")),
-            ("rule", quote("All premises joined by & must hold to derive the claim after ->.")),
-            ("suggest", quote("Inactive until explicitly assumed for one run.")),
-            ("outcomes", quote("Positive only means supported, negative only means opposed, neither means unknown and both mean conflict.")),
-        ]);
-    }
+fn semantics(meanings: &[Meaning], model: &str) -> String {
+    let entries: Vec<(&str, String)> = meanings.iter()
+        .filter(|entry| entry.model == "common" || entry.model == model)
+        .map(|entry| (entry.name.as_str(), quote(&entry.description))).collect();
     object(&entries)
 }
 
@@ -105,8 +85,8 @@ fn scenario(case: &Case) -> String {
     object(&fields)
 }
 
-impl Specification {
-    pub fn describe(&self) -> String {
+impl Specification<'_> {
+    pub fn describe(&self, meanings: &[Meaning]) -> String {
         let typed = !self.program.is_empty();
         let mut fields = vec![
             ("language", quote("FormSpec")),
@@ -116,8 +96,22 @@ impl Specification {
                 let meaning = self.question_descriptions.get(name).map(|value| value.as_str()).unwrap_or("");
                 named(name, meaning)
             }).collect())),
-            ("semantics", semantics(typed)),
+            ("semantics", semantics(meanings, if typed { "typed" } else { "evidence" })),
         ];
+        if !self.grammar.rules.is_empty() {
+            fields.push(("grammar", array(self.grammar.rules.iter().map(|(name, rule)| object(&[
+                ("name", quote(name)),
+                ("kind", quote(if rule.token { "token" } else { "syntax" })),
+                ("expression", quote(&render(&rule.body))),
+            ])).collect())));
+        }
+        if !self.meanings.is_empty() {
+            fields.push(("meanings", array(self.meanings.iter().map(|entry| object(&[
+                ("model", quote(&entry.model)),
+                ("name", quote(&entry.name)),
+                ("description", quote(&entry.description)),
+            ])).collect())));
+        }
         if typed {
             fields.push(("types", array(self.program.quantities.iter().map(|quantity| object(&[
                 ("name", quote(&quantity.name)),

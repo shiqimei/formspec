@@ -56,6 +56,35 @@ spec Delivery {
 AnTT checks that the witness satisfies the property. `expect` checks the
 computed answer and never supplies evidence.
 
+## Bootstrap FormSpec
+
+[FormSpec defines its own language](src/formspec.spec). The same file gives
+the grammar of `syntax` itself, defines the scope of a witness, classifies
+signed evidence and states properties of these decisions. For example,
+`in_scope(binding_index, witness_index)` requires a strictly earlier binder.
+The compiler calls that predicate when it checks a witness. AnTT checks
+`no_forward_witness` for every pair of indices.
+
+After [setup](#setup), run the bootstrap and use the generated language.
+
+```sh
+make bootstrap
+bazel-bin/formspec --language build/stage2.spec demos/delivery/requirements.spec
+bazel-bin/formspec --describe src/formspec.spec
+```
+
+The [Rattle seed](src/seed.rt) reads the productions. The resulting parser
+reads the entire definition and regenerates a normalized `.spec`. That file
+starts the next round independently. `make bootstrap` requires identical
+definitions, identical AnTT contracts and matching results on the demos.
+It checks 12 language theorems and three cases with AnTT and both Core
+kernels. Inspect `build/formspec.json` and `bootstrap/build/check.log`.
+
+The [language guide](GUIDE.md#defining-formspec) shows how to add a keyword
+without rebuilding the binary and how to make a witness proof fail. This
+bootstrap covers the language definition. The parsing engine, elaborator,
+evaluator and AnTT emitter remain Rattle code.
+
 ## Read a specification as an agent
 
 After [setup](#setup), use `make describe` to print a JSON description of
@@ -93,8 +122,9 @@ make verify CASE='--case boundary demos/delivery/requirements.spec'
 | [Cancellation](demos/cancellation/requirements.spec) | [`can_cancel`](demos/src/cancellation.rt) | Does an empty ledger establish that the order has yet to ship? |
 | [Release](demos/release/requirements.spec) | [`may_deploy`](demos/src/release.rt) | A waiver and passing checks permit a release while a freeze forbids it. |
 
-`make demo` checks three Rattle implementations, compares their results
-with all 13 default cases and checks 14 AnTT scenario certificates. The
+`make demo` first bootstraps the language, then checks three Rattle
+implementations, compares their results with all 13 default cases and
+checks 14 AnTT scenario certificates. The
 extra run explores an unconfirmed ledger assumption. Selected results include
 
 ```text
@@ -118,7 +148,8 @@ Human request → Agent-authored requirements.spec
                               Rattle implementation + bindings → checked ensures
 ```
 
-1. The [reader](src/spec.rt) collects declarations and isolates each case.
+1. The [parser](src/syntax.rt) runs the [grammar](src/formspec.spec).
+   The [reader](src/spec.rt) collects declarations and isolates each case.
    The [typed compiler](src/typed.rt) checks fields, predicate calls, operators
    and witness types. It emits AnTT records, Boolean functions and quantified
    propositions. Inspect `bazel-bin/demos/specs/Delivery.antt` after `make demo`.

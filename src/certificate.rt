@@ -68,7 +68,8 @@ impl Evaluation<'_> {
             if self.has(&clause.conclusion) {
                 body.push_str("tt");
             } else {
-                let blocked = clause.premises.iter().position(|input| !self.has(input)).unwrap();
+                let blocked = clause.premises.iter().position(|input| !self.has(input))
+                    .ok_or_else(|| io::Error::other("the evidence model does not satisfy every active clause"))?;
                 body.push_str(&format!("input{blocked}"));
             }
             writeln!(out, "  {} = {body};", clause.field())?;

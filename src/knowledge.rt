@@ -1,4 +1,6 @@
 use crate::kernel;
+use crate::syntax::Node;
+use crate::typed::Program;
 
 #[derive(Clone, PartialEq)]
 pub struct Literal {
@@ -6,20 +8,9 @@ pub struct Literal {
     pub negative: bool,
 }
 
-pub(crate) fn identifier(text: &str) -> Result<String, String> {
-    if !text.as_bytes().first().is_some_and(|byte| byte.is_ascii_alphabetic())
-        || !text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    {
-        return Err(format!("expected an identifier, found '{text}'"));
-    }
-    Ok(text.to_string())
-}
-
 impl Literal {
-    fn parse(text: &str) -> Result<Self, String> {
-        let text = text.trim();
-        let name = identifier(text.strip_prefix('!').unwrap_or(text))?;
-        Ok(Self { name, negative: text.starts_with('!') })
+    pub fn parse(node: &Node<'_>) -> Result<Self, String> {
+        Ok(Self { name: node.name()?, negative: node.part(0)?.text == "!" })
     }
 
     pub fn text(&self) -> String {
@@ -37,42 +28,23 @@ pub struct Clause {
 }
 
 impl Clause {
-    pub(crate) fn parse(line: &str) -> Result<Self, String> {
-        let (statement, source) = line.split_once('|').ok_or("expected '| source text'")?;
-        if source.trim().is_empty() {
+    pub(crate) fn parse(node: &Node<'_>) -> Result<Self, String> {
+        let source = node.child("source")?.text.strip_prefix('|').ok_or("expected '| source text'")?.trim();
+        if source.is_empty() {
             return Err("source text cannot be empty".to_string());
         }
-        let (header, body) = statement.split_once(':').ok_or("expected 'kind id: statement'")?;
-        let mut words = header.split_whitespace();
-        let kind = words.next().unwrap_or("");
-        let id = identifier(words.next().unwrap_or(""))?;
-        if words.next().is_some() || !matches!(kind, "fact" | "rule" | "suggest") {
-            return Err("expected 'fact', 'rule' or 'suggest' followed by one id".to_string());
-        }
         let mut premises = Vec::new();
-        let conclusion = match body.split_once("->") {
-            Some((inputs, output)) => {
-                if kind == "fact" {
-                    return Err("facts cannot have premises".to_string());
-                }
-                for input in inputs.split('&') {
-                    premises.push(Literal::parse(input)?);
-                }
-                Literal::parse(output)?
+        if let Some(inputs) = node.find("premises") {
+            for input in inputs.all("literal") {
+                premises.push(Literal::parse(input)?);
             }
-            None => {
-                if kind == "rule" {
-                    return Err("a rule needs 'premises -> conclusion'".to_string());
-                }
-                Literal::parse(body)?
-            }
-        };
+        }
         Ok(Self {
-            id,
+            id: node.name()?,
             premises,
-            conclusion,
-            source: source.trim().to_string(),
-            suggested: kind == "suggest",
+            conclusion: Literal::parse(node.child("literal")?)?,
+            source: source.to_string(),
+            suggested: node.kind == "suggestion",
         })
     }
 
@@ -83,6 +55,46 @@ impl Clause {
         let inputs: Vec<String> = self.premises.iter().map(|input| input.text()).collect();
         format!("{} -> {}", inputs.join(" & "), self.conclusion.text())
     }
+}
+
+pub struct Evidence {
+    active: [bool; 4],
+    derive: [bool; 4],
+    outcomes: [&'static str; 4],
+}
+
+impl Evidence {
+    pub fn compile(program: &Program<'_>) -> Result<Self, String> {
+        let mut table = Self { active: [false; 4], derive: [false; 4], outcomes: [""; 4] };
+        for index in 0..4 {
+            let first = index & 2 != 0;
+            let second = index & 1 != 0;
+            let inputs = [first as u64, second as u64];
+            table.active[index] = program.judge("active", &inputs)?;
+            if table.active[index] != kernel::admitted(first, second) {
+                return Err("active disagrees with the verified admission function".to_string());
+            }
+            table.derive[index] = program.judge("derive", &inputs)?;
+            if first && table.derive[index] {
+                return Err("derive must not add a known sign twice".to_string());
+            }
+            let mut answers = Vec::new();
+            for status in ["supported", "opposed", "unknown", "conflict"] {
+                if program.judge(status, &inputs)? {
+                    answers.push(status);
+                }
+            }
+            if answers.len() != 1 {
+                return Err(format!("expected one outcome for signs ({first}, {second})"));
+            }
+            table.outcomes[index] = answers[0];
+        }
+        Ok(table)
+    }
+}
+
+fn pair(first: bool, second: bool) -> usize {
+    2 * first as usize + second as usize
 }
 
 #[derive(Clone, Default)]
@@ -101,25 +113,7 @@ impl Knowledge {
         Ok(())
     }
 
-    pub fn add(&mut self, line: &str) -> Result<(), String> {
-        if let Some(input) = line.strip_prefix("input ") {
-            let literal = Literal::parse(input)?;
-            if self.inputs.contains(&literal) {
-                return Err(format!("duplicate input '{}'", literal.text()));
-            }
-            self.inputs.push(literal);
-        } else if let Some(query) = line.strip_prefix("ask ") {
-            let name = identifier(query.trim())?;
-            if !self.queries.contains(&name) {
-                self.queries.push(name);
-            }
-        } else {
-            self.insert(Clause::parse(line)?)?;
-        }
-        Ok(())
-    }
-
-    pub fn evaluate(&self, assumptions: &[String]) -> Result<Evaluation<'_>, String> {
+    pub fn evaluate(&self, assumptions: &[String], evidence: &Evidence) -> Result<Evaluation<'_>, String> {
         if self.queries.is_empty() {
             return Err("expected at least one 'ask name'".to_string());
         }
@@ -130,12 +124,13 @@ impl Knowledge {
         }
         let mut evaluation = Evaluation {
             queries: &self.queries,
+            outcomes: evidence.outcomes,
             active: Vec::new(),
             pending: Vec::new(),
             steps: Vec::new(),
         };
         for clause in &self.clauses {
-            if kernel::admitted(clause.suggested, assumptions.contains(&clause.id)) {
+            if evidence.active[pair(clause.suggested, assumptions.contains(&clause.id))] {
                 evaluation.active.push(clause);
             } else {
                 evaluation.pending.push(clause);
@@ -144,9 +139,9 @@ impl Knowledge {
         loop {
             let previous = evaluation.steps.len();
             for clause in &evaluation.active {
-                if !evaluation.has(&clause.conclusion)
-                    && clause.premises.iter().all(|input| evaluation.has(input))
-                {
+                let known = evaluation.has(&clause.conclusion);
+                let ready = clause.premises.iter().all(|input| evaluation.has(input));
+                if evidence.derive[pair(known, ready)] {
                     evaluation.steps.push(*clause);
                 }
             }
@@ -158,6 +153,7 @@ impl Knowledge {
 }
 
 pub struct Evaluation<'a> {
+    outcomes: [&'static str; 4],
     pub queries: &'a [String],
     pub active: Vec<&'a Clause>,
     pub pending: Vec<&'a Clause>,
@@ -176,11 +172,6 @@ impl Evaluation<'_> {
     }
 
     pub fn status(&self, name: &str) -> &'static str {
-        match (self.evidence(name, false), self.evidence(name, true)) {
-            (true, false) => "supported",
-            (false, true) => "opposed",
-            (true, true) => "conflict",
-            (false, false) => "unknown",
-        }
+        self.outcomes[pair(self.evidence(name, false), self.evidence(name, true))]
     }
 }

@@ -23,6 +23,8 @@ make verify CASE='--case boundary demos/delivery/requirements.spec'
 | --- | --- |
 | `formspec FILE.spec` | Evaluates all default cases. With no cases it evaluates the active evidence or prints the typed AnTT module. |
 | `--describe` | Validates declarations and prints a JSON description of the inputs, logic and scenarios. |
+| `--bootstrap FILE.spec` | Reads a language definition, checks that it reproduces itself and prints its normalized source. |
+| `--language FILE.spec` | Starts from the supplied definition for this invocation. Can be combined with any operation. |
 | `--case NAME` | Evaluates one named case and checks the matching expectation. |
 | `--assume ID` | Activates a suggested fact or rule for this run. Repeat to combine suggestions. |
 | `--emit-contract PATH` | Writes a general AnTT contract. Cases are validated and excluded from the contract. |
@@ -31,6 +33,7 @@ make verify CASE='--case boundary demos/delivery/requirements.spec'
 | `make describe SPEC=FILE.spec` | Builds the CLI and writes the JSON description to standard output. Defaults to delivery. |
 | `make prove SPEC=FILE.spec` | Generates and checks the contract and its theorems with AnTT. |
 | `make verify CASE='--case NAME FILE.spec'` | Checks one scenario with AnTT and prints its report. |
+| `make bootstrap` | Regenerates the language twice, compares outputs and checks the language theorems and examples. |
 | `make demo` | Builds the Rattle programs, checks their contracts, runs the cases and rechecks the scenario certificates with both AnTT Core kernels. |
 
 The CLI exits with status 2 on malformed input, a type error or a failed
@@ -40,9 +43,127 @@ expectation. Generating an AnTT file alone leaves its proofs unchecked.
 
 Names start with an ASCII letter. Subsequent characters can also be ASCII
 digits or underscores. Names are case sensitive. Leave `arg_` and `answer_`
-prefixes free for generated declarations. Use `#` for a comment on its own
-line. Put the opening brace of a declaration on its first line. Write each
-case statement on its own line and close the case with `}` on a separate line.
+prefixes free for generated declarations. Use `#` for a comment through the
+end of a line. Whitespace separates tokens and declarations can span lines.
+Give each evidence clause its own line. Its source after `|` consumes the
+rest of that line, including any `#`, quotes or braces.
+
+## Defining FormSpec
+
+The compiler embeds [src/formspec.spec](src/formspec.spec) at build time.
+It also accepts an independent definition through `--language`. The same
+parser handles the language definition, the demos and small fragments.
+
+```sh
+make bootstrap
+cmp build/stage1.spec build/stage2.spec
+bazel-bin/formspec --language build/stage2.spec src/formspec.spec
+bazel-bin/formspec --language build/stage2.spec --describe demos/release/requirements.spec
+```
+
+### Reading the grammar
+
+`token` defines a contiguous sequence of characters. The primitive classes
+are `Letter` and `Digit` for ASCII, `Whitespace` and `Any` for one Unicode
+scalar of the corresponding class. `syntax` defines a production that
+skips `trivia` before each symbol. A word literal must match a whole `name`.
+Parsing starts at `document` and must consume the input apart from trivia.
+
+| Form | How the parser matches it |
+| --- | --- |
+| `"ask"` | Match the literal word. |
+| `name` | Run the named production. Forward references are allowed. |
+| `name ":" name` | Match the three parts in sequence. |
+| `("forall" \| "exists")` | Try alternatives in order and take the first success. |
+| `description?` | Take an optional description. |
+| `witness*` or `piece+` | Repeat greedily, at least zero or one times respectively. |
+| `!"\n" Any` | Check that the next character is not a newline, then consume one character. |
+
+These are parsing expression grammar rules. Repetition never gives back a
+successful match. Parentheses group a sequence or choice. Group a modified
+expression before applying negative lookahead. Use one production per line
+in the definition read by the [seed](src/seed.rt).
+
+The [grammar compiler](src/grammar.rt) resolves references, computes which
+productions may match empty input and rejects left recursion, including
+cycles through nullable prefixes. `valid_reference` constrains calls between
+tokens and syntax. `valid_piece` rules out repetition of a nullable atom.
+`repetition_requires_progress` proves the implication used by this check.
+The proof assumes the supplied nullability flag is correct.
+
+Precedence comes from the parse tree. For example, `expression` has a
+recursive right operand for implication and `conjunction` repeats pairs
+of `&` and `comparison`. The [typed compiler](src/typed.rt) folds repeated
+pairs left. It also calls `assignable`, `valid_operands` and `in_scope`.
+The [evidence evaluator](src/knowledge.rt) compiles the Boolean predicates
+to tables for admission, derivation and the four outcomes. It checks
+`active` against the verified Rattle admission function on all four inputs.
+
+Use `meaning common`, `meaning typed` and `meaning evidence` to explain a
+construct to readers. `--describe src/formspec.spec` exports all productions
+in `grammar`, all explanations in `meanings` and the language predicates,
+theorems and cases in the ordinary typed fields. An application report gets
+the common and model-specific entries in `semantics`.
+
+### Reproducing the definition
+
+1. The seed reads only `token` and `syntax` productions. The
+   [parser](src/syntax.rt) runs those productions on the whole file,
+   including the grammar of productions themselves. The two readings of
+   every production must agree.
+2. [Bootstrap](src/bootstrap.rt) emits productions from the compiled
+   grammar, emits meanings from their decoded values and reconstructs the
+   remaining declarations from the syntax tree. Comments and layout drop
+   out. The resulting grammar must read the original and regenerated files
+   with identical normalized output and AnTT contracts.
+3. `make bootstrap` starts a second invocation from `build/stage1.spec`.
+   It requires a byte-identical `build/stage2.spec`, runs the demos with
+   that language and compares their results with the embedded language.
+   The agent view goes to `build/formspec.json`.
+4. AnTT checks `bootstrap/build/Language.antt` and the generated case
+   certificates. Both AnTT Core kernels recheck the fresh cache. Inspect
+   `bootstrap/build/check.log` for the verdicts.
+
+The fixed point concerns the language definition. Rattle still implements
+character matching, the grammar interpreter, tree traversal, primitive
+typing and evaluation, symbol resolution and the translation to AnTT.
+The named grammar nodes and signatures of the language predicates form the
+interface to this code. A new semantic operation can require changes there.
+The CLI alone does not check AnTT proofs. The proofs cover the stated
+predicates and examples, with no general correctness proof for the parser
+or the translation.
+
+### Try a syntax change
+
+Give `ask` a second spelling in a scratch definition. Leave the executable
+unchanged. The new production accepts both spellings, so all existing
+demos still run.
+
+```sh
+mkdir -p build
+sed '/syntax question /s/"ask"/("ask" | "query")/' src/formspec.spec > build/with-query.spec
+make bootstrap DEFINITION=build/with-query.spec
+printf 'fact ready: shipped | Confirmed on site.\nquery shipped\n' |
+  bazel-bin/formspec --language build/stage2.spec /dev/stdin
+```
+
+The result starts with `shipped: supported`. The embedded language rejects
+`query shipped`. Run `make bootstrap` to regenerate the default stages.
+
+### Try a semantic error
+
+Change the witness scope predicate to allow a variable at its own position.
+
+```sh
+mkdir -p build
+sed 's/binding_index < witness_index/binding_index <= witness_index/' \
+  src/formspec.spec > build/forward.spec
+make prove SPEC=build/forward.spec
+```
+
+AnTT rejects `no_forward_witness` with `bound = 0` and `position = 0`.
+The definition parses successfully. The failed theorem explains why the
+new rule would permit a circular witness.
 
 ## Describing a decision
 

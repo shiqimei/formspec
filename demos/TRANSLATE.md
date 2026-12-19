@@ -4,6 +4,14 @@ Give an agent the request in conversation, including any examples and open
 questions. Ask it to produce one executable `requirements.spec` in English.
 Keep the reviewed file as the source of truth.
 
+To inspect the language itself, run `make bootstrap` and read
+`build/formspec.json`. Its `grammar` entries give the accepted syntax.
+Its `meanings` explain the two models. Read the predicates and theorems
+in [the source definition](../src/formspec.spec) when checking a subtle
+rule such as witness scope or the effect of an assumption. Use
+`bazel-bin/formspec --language build/stage2.spec --describe FILE.spec`
+to validate a translation with that generated language.
+
 > Read the request and the [language guide](../GUIDE.md). Write
 > `demos/<topic>/requirements.spec`. Express each decision, constraint and
 > named example in FormSpec. Use a theorem for each general property that

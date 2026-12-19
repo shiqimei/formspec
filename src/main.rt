@@ -1,21 +1,26 @@
 #![dialect(Rust)]
 
+mod bootstrap;
 mod certificate;
 mod contract;
 mod describe;
+mod grammar;
 mod kernel;
 mod knowledge;
+mod seed;
 mod spec;
 mod syntax;
 mod typed;
 
-use knowledge::Evaluation;
+use knowledge::{Evaluation, Evidence};
 use spec::{Case, Specification};
 
 const USAGE: &str = "Usage: formspec [--case NAME] [--emit-antt PATH] [--assume ID]... FILE.spec...
        formspec --describe FILE.spec...       Print a JSON description of the specification
        formspec --list-cases FILE.spec
-       formspec --emit-contract PATH FILE.spec...";
+       formspec --emit-contract PATH FILE.spec...
+       formspec --bootstrap FILE.spec         Check and regenerate a language definition
+       formspec --language FILE.spec ...      Use a generated language for any operation";
 
 fn report(evaluation: &Evaluation<'_>) {
     for name in evaluation.queries {
@@ -52,19 +57,21 @@ fn report(evaluation: &Evaluation<'_>) {
 }
 
 fn run_case(
-    spec: &Specification,
+    spec: &Specification<'_>,
+    evidence: &Evidence,
     case: &Case,
     assumptions: &[String],
     output: Option<&String>,
     extra_evidence: bool,
 ) -> Result<(), String> {
-    let query = &spec.policy.queries[0];
+    let query = spec.policy.queries.first().ok_or("missing case question")?;
+    let language = spec.program.judgments.ok_or("missing language definition")?;
     if let Some(instance) = &case.instance {
         if !assumptions.is_empty() {
             return Err("typed cases cannot assume suggestions".to_string());
         }
         let status = if instance.answer { "supported" } else { "opposed" };
-        case.check(assumptions, status)?;
+        case.check(language, assumptions, false, status)?;
         if let Some(path) = output {
             let module = spec.program.certificate(query, instance);
             std::fs::write(path, module).map_err(|error| format!("{path}: {error}"))?;
@@ -72,12 +79,11 @@ fn run_case(
         println!("{query}: {status}");
     } else {
         let world = case.knowledge(&spec.policy)?;
-        let evaluation = world.evaluate(assumptions)?;
+        let evaluation = world.evaluate(assumptions, evidence)?;
         if extra_evidence {
             eprintln!("formspec: exploring additional evidence, skipping the original case expectation");
-        } else {
-            case.check(assumptions, evaluation.status(query))?;
         }
+        case.check(language, assumptions, extra_evidence, evaluation.status(query))?;
         if let Some(path) = output {
             evaluation.certificate(path).map_err(|error| format!("{path}: {error}"))?;
         }
@@ -95,6 +101,8 @@ fn run() -> Result<(), String> {
     let mut selected = None;
     let mut list = false;
     let mut describe = false;
+    let mut bootstrap = false;
+    let mut language_path = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--emit-antt" | "--emit-contract" => {
@@ -106,6 +114,13 @@ fn run() -> Result<(), String> {
             }
             "--list-cases" => list = true,
             "--describe" => describe = true,
+            "--bootstrap" => bootstrap = true,
+            "--language" => {
+                if language_path.is_some() {
+                    return Err("choose one language definition".to_string());
+                }
+                language_path = Some(args.next().ok_or("--language needs a file path")?);
+            }
             "--case" => {
                 if selected.is_some() {
                     return Err("select only one case".to_string());
@@ -114,7 +129,8 @@ fn run() -> Result<(), String> {
             }
             "--assume" => assumptions.push(args.next().ok_or("--assume needs a suggestion id")?),
             "--help" => {
-                if output.is_some() || !inputs.is_empty() || !assumptions.is_empty() || selected.is_some() || list || describe || args.next().is_some() {
+                if output.is_some() || !inputs.is_empty() || !assumptions.is_empty() || selected.is_some()
+                    || list || describe || bootstrap || language_path.is_some() || args.next().is_some() {
                     return Err(USAGE.to_string());
                 }
                 println!("{USAGE}");
@@ -128,24 +144,42 @@ fn run() -> Result<(), String> {
         return Err(USAGE.to_string());
     }
     if let Some(path) = &output {
-        if inputs.contains(path) {
+        if inputs.contains(path) || language_path.as_ref() == Some(path) {
             return Err(format!("'{path}' cannot be both an input and an output"));
         }
     }
-    let mut spec = Specification::default();
+    let language = if let Some(path) = language_path {
+        let source = std::fs::read_to_string(&path).map_err(|error| format!("{path}: {error}"))?;
+        bootstrap::load(&path, &source)?
+    } else {
+        bootstrap::load("formspec.spec", include_str!("formspec.spec"))?
+    };
     let standalone = inputs.len() == 1;
+    let mut sources = Vec::new();
     for path in inputs {
         let text = std::fs::read_to_string(&path).map_err(|error| format!("{path}: {error}"))?;
-        spec.read(&path, &text)?;
+        sources.push((path, text));
     }
-    spec.validate()?;
+    if bootstrap {
+        if !standalone || list || describe || output.is_some() || selected.is_some() || !assumptions.is_empty() {
+            return Err(USAGE.to_string());
+        }
+        let (path, text) = &sources[0];
+        print!("{}", language.bootstrap(path, text)?);
+        return Ok(());
+    }
+    let mut documents = Vec::new();
+    for (path, text) in &sources {
+        documents.push((path.as_str(), language.grammar.parse(path, text)?));
+    }
+    let spec = Specification::compile(&documents, Some(&language.program))?;
     let extra_evidence = !standalone && spec.policy.clauses.iter().any(|clause| clause.premises.is_empty());
     if list || describe {
         if output.is_some() || selected.is_some() || !assumptions.is_empty() || (list && describe) {
             return Err(USAGE.to_string());
         }
         if describe {
-            println!("{}", spec.describe());
+            println!("{}", spec.describe(&language.meanings));
             return Ok(());
         }
         return spec.list();
@@ -158,10 +192,11 @@ fn run() -> Result<(), String> {
         let module = if spec.program.is_empty() { spec.policy.contract()? } else { spec.program.module() };
         return std::fs::write(&path, module).map_err(|error| format!("{path}: {error}"));
     }
+    let evidence = Evidence::compile(&language.program)?;
     if let Some(name) = selected {
         let case = spec.cases.iter().find(|scenario| scenario.name == name)
             .ok_or_else(|| format!("unknown case '{name}'"))?;
-        return run_case(&spec, case, &assumptions, output.as_ref(), extra_evidence);
+        return run_case(&spec, &evidence, case, &assumptions, output.as_ref(), extra_evidence);
     }
     if !spec.cases.is_empty() {
         if output.is_some() || !assumptions.is_empty() {
@@ -169,7 +204,7 @@ fn run() -> Result<(), String> {
         }
         for case in &spec.cases {
             println!("case {}", case.name);
-            run_case(&spec, case, &[], None, extra_evidence)?;
+            run_case(&spec, &evidence, case, &[], None, extra_evidence)?;
         }
         return Ok(());
     }
@@ -183,7 +218,7 @@ fn run() -> Result<(), String> {
         println!("{}", spec.program.module());
         return Ok(());
     }
-    let evaluation = spec.policy.evaluate(&assumptions)?;
+    let evaluation = spec.policy.evaluate(&assumptions, &evidence)?;
     if let Some(path) = output {
         evaluation.certificate(&path).map_err(|error| format!("{path}: {error}"))?;
     }

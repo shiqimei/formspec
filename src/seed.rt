@@ -1,0 +1,93 @@
+use crate::grammar::{Atom, Choice, Grammar, Piece, Rule};
+use crate::syntax::unquote;
+
+struct Reader<'a> {
+    rest: &'a str,
+}
+
+impl Reader<'_> {
+    fn take(&mut self, symbol: &str) -> bool {
+        if let Some(rest) = self.rest.strip_prefix(symbol) {
+            self.rest = rest.trim_start();
+            return true;
+        }
+        false
+    }
+
+    fn name(&mut self) -> Result<String, String> {
+        let length = self.rest.bytes().take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_').count();
+        if length == 0 {
+            return Err(format!("expected a rule name near '{}'", self.rest));
+        }
+        let name = self.rest[..length].to_string();
+        self.rest = self.rest[length..].trim_start();
+        Ok(name)
+    }
+
+    fn atom(&mut self, depth: usize) -> Result<Atom, String> {
+        if self.take("(") {
+            return Ok(Atom::Group(self.choice(")", depth + 1)?));
+        }
+        if !self.rest.starts_with('"') {
+            return Ok(Atom::Reference(self.name()?));
+        }
+        let mut escaped = false;
+        for (index, byte) in self.rest.bytes().enumerate().skip(1) {
+            if !escaped && byte == b'"' {
+                let text = unquote(&self.rest[..=index])?;
+                self.rest = self.rest[index + 1..].trim_start();
+                return Ok(Atom::Text(text));
+            }
+            escaped = !escaped && byte == b'\\';
+        }
+        Err("unclosed grammar literal".to_string())
+    }
+
+    fn choice(&mut self, close: &str, depth: usize) -> Result<Choice, String> {
+        if depth > 64 {
+            return Err("grammar nesting limit exceeded".to_string());
+        }
+        let mut body = Vec::new();
+        loop {
+            let mut sequence = Vec::new();
+            loop {
+                let negative = self.take("!");
+                let atom = self.atom(depth)?;
+                let suffix = ["?", "+", "*"].into_iter().find(|symbol| self.take(symbol)).unwrap_or("");
+                sequence.push(Piece { negative, atom, suffix: suffix.to_string() });
+                if self.take(close) {
+                    body.push(sequence);
+                    return Ok(body);
+                }
+                if self.take("|") {
+                    break;
+                }
+            }
+            body.push(sequence);
+        }
+    }
+}
+
+pub fn grammar(source: &str) -> Result<Grammar, String> {
+    let mut grammar = Grammar::default();
+    for (index, line) in source.lines().enumerate() {
+        let mut reader = Reader { rest: line.trim() };
+        let token = reader.take("token ");
+        if !token && !reader.take("syntax ") {
+            continue;
+        }
+        let name = reader.name()?;
+        if !reader.take("{") {
+            return Err(format!("seed:{}: expected '{{'", index + 1));
+        }
+        let body = reader.choice("}", 0).map_err(|error| format!("seed:{}: {error}", index + 1))?;
+        if !reader.rest.is_empty() && !reader.rest.starts_with('#') {
+            return Err(format!("seed:{}: unexpected trailing text", index + 1));
+        }
+        grammar.insert(name, Rule { token, body })?;
+    }
+    if !grammar.rules.contains_key("document") {
+        return Err("the seed needs a syntax document production".to_string());
+    }
+    Ok(grammar)
+}

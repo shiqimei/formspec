@@ -1,0 +1,200 @@
+use crate::describe::quote;
+use crate::syntax::{unquote, Node};
+use crate::typed::Program;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub type Choice = Vec<Vec<Piece>>;
+
+pub enum Atom {
+    Reference(String),
+    Text(String),
+    Group(Choice),
+}
+
+pub struct Piece {
+    pub negative: bool,
+    pub atom: Atom,
+    pub suffix: String,
+}
+
+impl Piece {
+    pub fn optional(&self) -> bool {
+        matches!(self.suffix.as_str(), "?" | "*")
+    }
+
+    pub fn repeats(&self) -> bool {
+        matches!(self.suffix.as_str(), "*" | "+")
+    }
+
+    fn nullable(&self, empty: &BTreeSet<String>) -> bool {
+        self.negative || self.optional() || nullable(&self.atom, empty)
+    }
+}
+
+pub struct Rule {
+    pub token: bool,
+    pub body: Choice,
+}
+
+#[derive(Default)]
+pub struct Grammar {
+    pub rules: BTreeMap<String, Rule>,
+}
+
+fn compile(node: &Node<'_>) -> Result<Choice, String> {
+    let mut alternatives = Vec::new();
+    for sequence in node.all("sequence") {
+        let mut pieces = Vec::new();
+        for part in sequence.all("piece") {
+            let value = part.child("atom")?.part(0)?;
+            let atom = match value.kind {
+                "name" => Atom::Reference(value.text.to_string()),
+                "quoted" => Atom::Text(unquote(value.text)?),
+                _ => Atom::Group(compile(part.child("atom")?.child("choice")?)?),
+            };
+            let negative = part.part(0)?.text == "!";
+            let last = part.children.last().ok_or("missing grammar atom")?;
+            let suffix = if last.kind.is_empty() { last.text.to_string() } else { String::new() };
+            pieces.push(Piece { negative, atom, suffix });
+        }
+        if pieces.is_empty() {
+            return Err("empty grammar sequence".to_string());
+        }
+        alternatives.push(pieces);
+    }
+    if alternatives.is_empty() {
+        return Err("empty grammar choice".to_string());
+    }
+    Ok(alternatives)
+}
+
+fn nullable(atom: &Atom, empty: &BTreeSet<String>) -> bool {
+    match atom {
+        Atom::Reference(name) => empty.contains(name),
+        Atom::Text(_) => false,
+        Atom::Group(body) => body.iter().any(|sequence| sequence.iter().all(|piece| piece.nullable(empty))),
+    }
+}
+
+fn character(name: &str) -> bool {
+    matches!(name, "Letter" | "Digit" | "Whitespace" | "Any")
+}
+
+pub fn render(body: &Choice) -> String {
+    let mut alternatives = Vec::new();
+    for sequence in body {
+        let mut items = Vec::new();
+        for piece in sequence {
+            let prefix = if piece.negative { "!" } else { "" };
+            let atom = match &piece.atom {
+                Atom::Text(text) => quote(text),
+                Atom::Reference(name) => name.clone(),
+                Atom::Group(group) => format!("({})", render(group)),
+            };
+            items.push(format!("{prefix}{atom}{}", piece.suffix));
+        }
+        alternatives.push(items.join(" "));
+    }
+    alternatives.join(" | ")
+}
+
+impl Grammar {
+    pub fn insert(&mut self, name: String, rule: Rule) -> Result<(), String> {
+        if character(&name) || self.rules.contains_key(&name) {
+            return Err(format!("reserved or duplicate grammar rule '{name}'"));
+        }
+        self.rules.insert(name, rule);
+        Ok(())
+    }
+
+    pub fn declare(&mut self, node: &Node<'_>) -> Result<(), String> {
+        let token = node.part(0)?.text == "token";
+        self.insert(node.name()?, Rule { token, body: compile(node.child("choice")?)? })
+    }
+
+    fn references(
+        &self,
+        body: &Choice,
+        token: bool,
+        empty: &BTreeSet<String>,
+        initial: bool,
+        starts: &mut BTreeSet<String>,
+        language: &Program<'_>,
+    ) -> Result<(), String> {
+        for sequence in body {
+            let mut leading = initial;
+            for piece in sequence {
+                if !language.judge("valid_piece", &[
+                    piece.negative as u64, (!piece.suffix.is_empty()) as u64,
+                    piece.repeats() as u64, nullable(&piece.atom, empty) as u64,
+                ])? {
+                    return Err(if piece.negative {
+                        "a lookahead cannot have a suffix"
+                    } else {
+                        "repetition can match empty input"
+                    }.to_string());
+                }
+                match &piece.atom {
+                    Atom::Reference(name) => {
+                        let class = character(name);
+                        let target = self.rules.get(name);
+                        if !class && target.is_none() {
+                            return Err(format!("undefined grammar rule '{name}'"));
+                        }
+                        if !language.judge("valid_reference", &[
+                            token as u64, target.is_some_and(|rule| rule.token) as u64, class as u64,
+                        ])? {
+                            return Err(format!("invalid reference across lexical and syntax rules to '{name}'"));
+                        }
+                        if leading && !class {
+                            starts.insert(name.clone());
+                        }
+                    }
+                    Atom::Group(group) => self.references(group, token, empty, leading, starts, language)?,
+                    Atom::Text(_) => {}
+                }
+                leading = leading && piece.nullable(empty);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn validate(&self, language: &Program<'_>) -> Result<(), String> {
+        let mut empty = BTreeSet::new();
+        loop {
+            let previous = empty.len();
+            for (name, rule) in &self.rules {
+                if rule.body.iter().any(|sequence| sequence.iter().all(|piece| piece.nullable(&empty))) {
+                    empty.insert(name.clone());
+                }
+            }
+            if previous == empty.len() {
+                break;
+            }
+        }
+        for (name, token) in [("document", false), ("trivia", true), ("name", true)] {
+            if !self.rules.get(name).is_some_and(|rule| rule.token == token) || (token && empty.contains(name)) {
+                return Err(format!("missing or invalid grammar entry '{name}'"));
+            }
+        }
+        let mut pending = BTreeMap::new();
+        for (name, rule) in &self.rules {
+            let mut starts = BTreeSet::new();
+            self.references(&rule.body, rule.token, &empty, true, &mut starts, language)
+                .map_err(|error| format!("grammar rule '{name}': {error}"))?;
+            pending.insert(name, starts);
+        }
+        while !pending.is_empty() {
+            let ready = pending.iter().find(|(_, starts)| starts.is_empty()).map(|(name, _)| *name);
+            let Some(name) = ready else {
+                let blocked: Vec<&str> = pending.keys().map(|name| name.as_str()).collect();
+                return Err(format!("left recursion blocks grammar rules {}", blocked.join(", ")));
+            };
+            pending.remove(name);
+            for starts in pending.values_mut() {
+                starts.remove(name);
+            }
+        }
+        Ok(())
+    }
+}

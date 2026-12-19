@@ -2,4 +2,5 @@
 /MODULE.bazel.lock
 /user.bazelrc
 /build/
+/bootstrap/build/
 /demos/build/

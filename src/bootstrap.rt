@@ -1,0 +1,116 @@
+use crate::describe::quote;
+use crate::grammar::render;
+use crate::knowledge::Evidence;
+use crate::seed;
+use crate::spec::Specification;
+use crate::syntax::Node;
+
+fn words(node: &Node<'_>, output: &mut String) {
+    if node.children.is_empty() {
+        if !output.is_empty() && !output.ends_with('\n') {
+            output.push(' ');
+        }
+        output.push_str(node.text);
+        if node.kind == "source" {
+            output.push('\n');
+        }
+    } else {
+        for child in &node.children {
+            words(child, output);
+        }
+    }
+}
+
+impl Specification<'_> {
+    fn check_language(&self) -> Result<(), String> {
+        if self.headers.len() != 1 || self.headers[0].name != "FormSpec" || self.grammar.rules.is_empty() {
+            return Err("expected a spec FormSpec block defining the language".to_string());
+        }
+        for (name, signature) in [
+            ("valid_piece", "Bool Bool Bool Bool"),
+            ("valid_reference", "Bool Bool Bool"),
+            ("valid_model", "Bool Bool Nat Nat"),
+            ("valid_case", "Bool Bool Bool Bool Bool"),
+            ("applies", "Bool Nat Bool"),
+            ("assignable", "Bool Bool Bool"),
+            ("valid_operands", "Bool Bool Bool Bool"),
+            ("in_scope", "Nat Nat"),
+            ("active", "Bool Bool"),
+            ("derive", "Bool Bool"),
+            ("supported", "Bool Bool"),
+            ("opposed", "Bool Bool"),
+            ("unknown", "Bool Bool"),
+            ("conflict", "Bool Bool"),
+        ] {
+            let predicate = self.program.predicates.iter().find(|item| item.name == name)
+                .ok_or_else(|| format!("missing language predicate '{name}'"))?;
+            if !predicate.parameters.iter().map(|parameter| parameter.ty.as_str()).eq(signature.split_whitespace()) {
+                return Err(format!("expected parameters {signature} for language predicate '{name}'"));
+            }
+        }
+        for case in &self.cases {
+            let instance = case.instance.as_ref().ok_or("language cases must be typed")?;
+            case.check(&self.program, &[], false, if instance.answer { "supported" } else { "opposed" })?;
+        }
+        Evidence::compile(&self.program)?;
+        Ok(())
+    }
+
+    fn emit_language(&self, root: &Node<'_>) -> Result<String, String> {
+        self.check_language()?;
+        let header = &self.headers[0];
+        let mut output = format!("spec {} {{\n", header.name);
+        if !header.description.is_empty() {
+            output.push_str(&format!("    description {}\n", quote(&header.description)));
+        }
+        for (name, rule) in &self.grammar.rules {
+            let kind = if rule.token { "token" } else { "syntax" };
+            output.push_str(&format!("    {kind} {name} {{ {} }}\n", render(&rule.body)));
+        }
+        for entry in &self.meanings {
+            output.push_str(&format!("    meaning {} {} {}\n", entry.model, entry.name, quote(&entry.description)));
+        }
+        for declaration in root.child("wrapped")?.all("declaration") {
+            let item = declaration.part(0)?;
+            if !matches!(item.kind, "production" | "meaning") {
+                let mut line = String::new();
+                words(item, &mut line);
+                output.push_str(&format!("    {line}\n"));
+            }
+        }
+        output.push_str("}\n");
+        Ok(output)
+    }
+
+    pub fn bootstrap(&self, path: &str, source: &str) -> Result<String, String> {
+        let initial = [(path, self.grammar.parse(path, source)?)];
+        let first = Specification::compile(&initial, Some(&self.program))?;
+        let canonical = first.emit_language(&initial[0].1)?;
+        for (label, text) in [(path, source), ("generated definition", canonical.as_str())] {
+            let parsed = [(label, first.grammar.parse(label, text)?)];
+            let next = Specification::compile(&parsed, Some(&first.program))?;
+            if canonical != next.emit_language(&parsed[0].1)? || first.program.module() != next.program.module() {
+                return Err(format!("{label}: language definition or AnTT contract changed during bootstrap"));
+            }
+        }
+        Ok(canonical)
+    }
+}
+
+pub fn load(path: &str, source: &str) -> Result<Specification<'static>, String> {
+    let grammar = seed::grammar(source).map_err(|error| format!("{path}: {error}"))?;
+    let root = grammar.parse(path, source)?;
+    let language = Specification::compile(&[(path, root)], None)?;
+    language.check_language()?;
+    if grammar.rules.len() != language.grammar.rules.len() {
+        return Err(format!("{path}: seed and generated parser found different production counts"));
+    }
+    for (name, rule) in &grammar.rules {
+        if !language.grammar.rules.get(name).is_some_and(|parsed| {
+            rule.token == parsed.token && render(&rule.body) == render(&parsed.body)
+        }) {
+            return Err(format!("{path}: seed and generated parser disagree on '{name}'"));
+        }
+    }
+    Ok(language)
+}

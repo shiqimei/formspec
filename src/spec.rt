@@ -1,19 +1,16 @@
-use crate::knowledge::{identifier, Clause, Knowledge};
-use crate::syntax::Tokens;
+use crate::grammar::Grammar;
+use crate::knowledge::{Clause, Knowledge, Literal};
+use crate::syntax::Node;
 use crate::typed::{Instance, Program};
 use std::collections::BTreeMap;
 
-fn description(line: &str, target: &mut String) -> Result<(), String> {
-    if !target.is_empty() {
-        return Err("duplicate description".to_string());
-    }
-    let mut tokens = Tokens::new(line)?;
-    tokens.require("description")?;
-    *target = tokens.string()?;
-    tokens.finish()
+pub struct Header {
+    pub name: String,
+    pub description: String,
 }
 
-pub struct Header {
+pub struct Meaning {
+    pub model: String,
     pub name: String,
     pub description: String,
 }
@@ -29,57 +26,58 @@ pub struct Case {
 }
 
 impl Case {
-    fn add(&mut self, line: &str) -> Result<(), String> {
-        if line.starts_with("description ") {
-            description(line, &mut self.description)?;
-        } else if let Some(text) = line.strip_prefix("expect ") {
-            let (status, assumption) = match text.split_once(" assuming ") {
-                Some((status, id)) => (status.trim(), identifier(id.trim())?),
-                None => (text.trim(), String::new()),
-            };
-            if !matches!(status, "supported" | "opposed" | "unknown" | "conflict") {
-                return Err(format!("unknown outcome '{status}'"));
+    fn parse(node: &Node<'_>, program: &mut Program<'_>, policy: &Knowledge) -> Result<Self, String> {
+        let mut case = Self { name: node.name()?, description: node.description()?, ..Self::default() };
+        for item in &node.children {
+            match item.kind {
+                "fact" | "suggestion" => case.facts.push(Clause::parse(item)?),
+                "expectation" => {
+                    let status = item.child("outcome")?.text;
+                    let assumption = item.find("name").map(|name| name.text).unwrap_or("");
+                    if case.expectations.iter().any(|(id, _)| id == assumption) {
+                        return Err("duplicate expectation".to_string());
+                    }
+                    case.expectations.push((assumption.to_string(), status.to_string()));
+                }
+                _ => {}
             }
-            if self.expectations.iter().any(|(id, _)| *id == assumption) {
-                return Err("duplicate expectation".to_string());
-            }
-            self.expectations.push((assumption, status.to_string()));
-        } else if let Some(value) = line.strip_prefix("given ") {
-            if self.given.is_some() || !self.facts.is_empty() {
-                return Err("a typed case needs one 'given' and no facts".to_string());
-            }
-            self.given = Some(value.to_string());
-        } else if line.starts_with("fact ") || line.starts_with("suggest ") {
-            if self.given.is_some() {
-                return Err("cannot mix evidence with typed arguments".to_string());
-            }
-            self.facts.push(Clause::parse(line)?);
-        } else {
-            return Err("expected 'description', 'given', 'fact', 'suggest' or 'expect' in a case".to_string());
         }
-        Ok(())
-    }
-
-    fn validate(&self) -> Result<(), String> {
-        if !self.expectations.iter().any(|(id, _)| id.is_empty()) {
-            return Err(format!("case '{}' needs a default expectation", self.name));
-        }
-        for (id, _) in &self.expectations {
-            if !id.is_empty() && !self.facts.iter().any(|fact| fact.suggested && fact.id == *id) {
+        for (id, _) in &case.expectations {
+            if !id.is_empty() && !case.facts.iter().any(|clause| clause.suggested && clause.id == *id) {
                 return Err(format!("unknown suggestion '{id}'"));
             }
         }
-        Ok(())
+        let typed = !program.is_empty();
+        let given = node.find("given");
+        let partial = case.expectations.iter().any(|(_, status)| matches!(status.as_str(), "unknown" | "conflict"));
+        let default = case.expectations.iter().any(|(id, _)| id.is_empty());
+        let language = program.judgments.unwrap_or(program);
+        if node.all("given").count() > 1 || !language.judge("valid_case", &[
+            typed as u64, given.is_some() as u64, (!case.facts.is_empty()) as u64, partial as u64, default as u64,
+        ])? {
+            return Err(if !default {
+                "a case needs a default expectation"
+            } else if typed {
+                "a typed case needs one 'given', no evidence and only supported or opposed expectations"
+            } else {
+                "an evidence case cannot use 'given'"
+            }.to_string());
+        }
+        if typed {
+            let input = given.ok_or("missing given")?.child("arguments")?;
+            case.given = Some(input.text.to_string());
+            case.instance = Some(program.instance(policy.queries.first().ok_or("missing question")?, input)?);
+        } else {
+            case.knowledge(policy)?;
+        }
+        Ok(case)
     }
 
-    pub fn check(&self, assumptions: &[String], actual: &str) -> Result<(), String> {
-        let assumption = match assumptions {
-            [] => "",
-            [id] => id.as_str(),
-            _ => return Ok(()),
-        };
+    pub fn check(&self, language: &Program<'_>, assumptions: &[String], exploring: bool, actual: &str) -> Result<(), String> {
+        let assumption = assumptions.first().map(|id| id.as_str()).unwrap_or("");
         for (id, expected) in &self.expectations {
-            if id == assumption && expected != actual {
+            let applies = language.judge("applies", &[exploring as u64, assumptions.len() as u64, (id == assumption) as u64])?;
+            if applies && expected != actual {
                 return Err(format!("case '{}' expected {expected}, got {actual}", self.name));
             }
         }
@@ -87,9 +85,6 @@ impl Case {
     }
 
     pub fn knowledge(&self, policy: &Knowledge) -> Result<Knowledge, String> {
-        if self.given.is_some() {
-            return Err("a rule case needs facts instead of typed arguments".to_string());
-        }
         let mut world = policy.clone();
         for fact in &self.facts {
             if !fact.suggested && !policy.inputs.contains(&fact.conclusion) {
@@ -98,19 +93,6 @@ impl Case {
             world.insert(fact.clone())?;
         }
         Ok(world)
-    }
-
-    fn prepare(&mut self, program: &mut Program, policy: &Knowledge) -> Result<(), String> {
-        if program.is_empty() {
-            self.knowledge(policy)?;
-        } else {
-            let input = self.given.as_ref().ok_or("a typed case needs 'given'")?;
-            if self.expectations.iter().any(|(_, status)| matches!(status.as_str(), "unknown" | "conflict")) {
-                return Err("a Boolean predicate can only be supported or opposed".to_string());
-            }
-            self.instance = Some(program.instance(&policy.queries[0], input)?);
-        }
-        Ok(())
     }
 
     fn arguments(&self, policy: &Knowledge) -> Result<Vec<u64>, String> {
@@ -126,124 +108,109 @@ impl Case {
 }
 
 #[derive(Default)]
-pub struct Specification {
+pub struct Specification<'a> {
     pub headers: Vec<Header>,
+    pub grammar: Grammar,
+    pub meanings: Vec<Meaning>,
     pub input_descriptions: BTreeMap<String, String>,
     pub question_descriptions: BTreeMap<String, String>,
     pub policy: Knowledge,
-    pub program: Program,
+    pub program: Program<'a>,
     pub cases: Vec<Case>,
 }
 
-impl Specification {
-    fn question_or_input(&mut self, line: &str) -> Result<(), String> {
-        let mut tokens = Tokens::new(line)?;
-        let kind = tokens.name()?;
-        let negative = kind == "input" && tokens.take("!");
-        let mut name = tokens.name()?;
-        if negative {
-            name = format!("!{name}");
-        }
-        let meaning = tokens.description()?;
-        tokens.finish()?;
-        self.policy.add(&format!("{kind} {name}"))?;
-        let descriptions = if kind == "input" {
-            &mut self.input_descriptions
-        } else {
-            &mut self.question_descriptions
-        };
-        if !meaning.is_empty() && descriptions.insert(name.clone(), meaning).is_some() {
-            return Err(format!("duplicate description for '{kind} {name}'"));
+impl<'a> Specification<'a> {
+    fn declare(&mut self, node: &Node<'_>) -> Result<(), String> {
+        match node.kind {
+            "production" => self.grammar.declare(node)?,
+            "meaning" => {
+                let model = node.part(1)?.text.to_string();
+                let name = node.name()?;
+                if self.meanings.iter().any(|entry| entry.name == name
+                    && (entry.model == model || entry.model == "common" || model == "common"))
+                {
+                    return Err(format!("duplicate meaning for '{name}'"));
+                }
+                self.meanings.push(Meaning { model, name, description: node.string()? });
+            }
+            "input" => {
+                let literal = Literal::parse(node.child("literal")?)?;
+                if self.policy.inputs.contains(&literal) {
+                    return Err(format!("duplicate input '{}'", literal.text()));
+                }
+                self.input_descriptions.insert(literal.text(), node.description()?);
+                self.policy.inputs.push(literal);
+            }
+            "question" => {
+                let name = node.name()?;
+                if !self.policy.queries.contains(&name) {
+                    self.policy.queries.push(name.clone());
+                }
+                let description = node.description()?;
+                if !description.is_empty() && self.question_descriptions.insert(name.clone(), description).is_some() {
+                    return Err(format!("duplicate description for 'ask {name}'"));
+                }
+            }
+            "fact" | "rule" | "suggestion" => self.policy.insert(Clause::parse(node)?)?,
+            _ => self.program.declare(node)?,
         }
         Ok(())
     }
 
-    pub fn read(&mut self, path: &str, source: &str) -> Result<(), String> {
-        let mut lines = source.lines().enumerate();
-        let mut first = true;
-        let mut header = None;
-        let mut closed = false;
-        while let Some((index, raw)) = lines.next() {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
+    pub fn compile(documents: &[(&str, Node<'_>)], judgments: Option<&'a Program<'a>>) -> Result<Self, String> {
+        let mut spec = Self::default();
+        spec.program.judgments = judgments;
+        let mut scenarios = Vec::new();
+        for (path, root) in documents {
+            let body = root.find("wrapped").unwrap_or(root);
+            if body.kind == "wrapped" {
+                spec.headers.push(Header { name: body.name()?, description: body.description()? });
             }
-            let location = format!("{path}:{}", index + 1);
-            if closed {
-                return Err(format!("{location}: unexpected content after spec"));
+            let mut offset = 0;
+            let mut line = 1;
+            for declaration in body.all("declaration") {
+                let node = declaration.part(0)?;
+                let start = node.start;
+                line += root.text[offset..start].bytes().filter(|byte| *byte == b'\n').count();
+                offset = start;
+                let location = format!("{path}:{line}");
+                if node.kind == "scenario" {
+                    scenarios.push((location, node));
+                } else {
+                    spec.declare(node).map_err(|error| format!("{location}: {error}"))?;
+                }
             }
-            if let Some(name) = line.strip_prefix("spec ") {
-                if !first {
-                    return Err(format!("{location}: a spec must wrap the entire file"));
-                }
-                let name = name.strip_suffix('{')
-                    .ok_or_else(|| format!("{location}: expected 'spec Name {{'"))?;
-                let name = identifier(name.trim()).map_err(|error| format!("{location}: {error}"))?;
-                header = Some(Header { name, description: String::new() });
-            } else if line == "}" {
-                let item = header.take().ok_or_else(|| format!("{location}: unmatched '}}'"))?;
-                self.headers.push(item);
-                closed = true;
-            } else if line.starts_with("description ") {
-                let item = header.as_mut().ok_or_else(|| format!("{location}: description needs a spec block"))?;
-                description(line, &mut item.description).map_err(|error| format!("{location}: {error}"))?;
-            } else if line.starts_with("type ") || line.starts_with("entity ")
-                || line.starts_with("predicate ") || line.starts_with("theorem ")
-            {
-                let tokens = Tokens::block(line, &mut lines).map_err(|error| format!("{location}: {error}"))?;
-                self.program.declare(tokens).map_err(|error| format!("{location}: {error}"))?;
-            } else if line.starts_with("input ") || line.starts_with("ask ") {
-                self.question_or_input(line).map_err(|error| format!("{location}: {error}"))?;
-            } else if let Some(header) = line.strip_prefix("case ") {
-                let name = header.strip_suffix('{').ok_or_else(|| format!("{location}: expected 'case name {{'"))?;
-                let name = identifier(name.trim()).map_err(|error| format!("{location}: {error}"))?;
-                if self.cases.iter().any(|other| other.name == name) {
-                    return Err(format!("{location}: duplicate case '{name}'"));
-                }
-                let mut scenario = Case { name, ..Case::default() };
-                loop {
-                    let (number, body) = lines.next().ok_or_else(|| format!("{location}: unclosed case"))?;
-                    let body = body.trim();
-                    if body == "}" {
-                        break;
-                    }
-                    if body.starts_with("given ") {
-                        let input = Tokens::block(body, &mut lines)
-                            .map_err(|error| format!("{path}:{}: {error}", number + 1))?;
-                        scenario.add(input.source.trim()).map_err(|error| format!("{path}:{}: {error}", number + 1))?;
-                    } else if !body.is_empty() && !body.starts_with('#') {
-                        scenario.add(body).map_err(|error| format!("{path}:{}: {error}", number + 1))?;
-                    }
-                }
-                scenario.validate().map_err(|error| format!("{location}: {error}"))?;
-                self.cases.push(scenario);
+        }
+        let language = judgments.unwrap_or(&spec.program);
+        if !spec.grammar.rules.is_empty() {
+            spec.grammar.validate(language)?;
+        }
+        let typed = !spec.program.is_empty();
+        let evidence = !spec.policy.inputs.is_empty() || !spec.policy.clauses.is_empty();
+        if !language.judge("valid_model", &[
+            typed as u64, evidence as u64, spec.policy.queries.len() as u64, scenarios.len() as u64,
+        ])? {
+            return Err(if spec.policy.queries.is_empty() && !scenarios.is_empty() {
+                "cases need an 'ask' question"
             } else {
-                self.policy.add(line).map_err(|error| format!("{location}: {error}"))?;
-            }
-            first = false;
+                "typed specifications accept one predicate question and no rule declarations"
+            }.to_string());
         }
-        if let Some(item) = header {
-            return Err(format!("{path}: unclosed spec '{}'", item.name));
-        }
-        Ok(())
-    }
-
-    pub fn validate(&mut self) -> Result<(), String> {
-        if !self.cases.is_empty() && self.policy.queries.is_empty() {
-            return Err("cases need an 'ask' question".to_string());
-        }
-        if !self.program.is_empty() {
-            if !self.policy.inputs.is_empty() || !self.policy.clauses.is_empty() || self.policy.queries.len() > 1 {
-                return Err("typed specifications accept one predicate question and no rule declarations".to_string());
-            }
-            if let Some(name) = self.policy.queries.first() {
-                self.program.require_predicate(name)?;
+        if typed {
+            if let Some(name) = spec.policy.queries.first() {
+                spec.program.require_predicate(name)?;
             }
         }
-        for case in &mut self.cases {
-            case.prepare(&mut self.program, &self.policy).map_err(|error| format!("case '{}': {error}", case.name))?;
+        for (location, node) in scenarios {
+            let name = node.name()?;
+            if spec.cases.iter().any(|other| other.name == name) {
+                return Err(format!("{location}: duplicate case '{name}'"));
+            }
+            let case = Case::parse(node, &mut spec.program, &spec.policy)
+                .map_err(|error| format!("{location}: case '{name}': {error}"))?;
+            spec.cases.push(case);
         }
-        Ok(())
+        Ok(spec)
     }
 
     pub fn list(&self) -> Result<(), String> {
