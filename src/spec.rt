@@ -1,42 +1,38 @@
 use crate::knowledge::{identifier, Clause, Knowledge};
+use crate::syntax::Tokens;
 use crate::typed::{Instance, Program};
+use std::collections::BTreeMap;
 
-fn typed_block<'a, Lines: Iterator<Item = (usize, &'a str)>>(
-    mut line: &'a str,
-    lines: &mut Lines,
-) -> Result<String, String> {
-    let mut block = String::new();
-    let mut depth = 0i32;
-    loop {
-        let code = line.split('#').next().unwrap_or("");
-        block.push_str(code);
-        for byte in code.bytes() {
-            match byte {
-                b'{' | b'(' => depth += 1,
-                b'}' | b')' => depth -= 1,
-                _ => {}
-            }
-        }
-        if depth <= 0 {
-            return Ok(block);
-        }
-        block.push('\n');
-        line = lines.next().ok_or("unclosed expression or declaration")?.1;
+fn description(line: &str, target: &mut String) -> Result<(), String> {
+    if !target.is_empty() {
+        return Err("duplicate description".to_string());
     }
+    let mut tokens = Tokens::new(line)?;
+    tokens.require("description")?;
+    *target = tokens.string()?;
+    tokens.finish()
+}
+
+pub struct Header {
+    pub name: String,
+    pub description: String,
 }
 
 #[derive(Default)]
 pub struct Case {
     pub name: String,
-    facts: Vec<Clause>,
-    given: Option<String>,
+    pub description: String,
+    pub facts: Vec<Clause>,
+    pub given: Option<String>,
     pub instance: Option<Instance>,
-    expectations: Vec<(String, String)>,
+    pub expectations: Vec<(String, String)>,
 }
 
 impl Case {
     fn add(&mut self, line: &str) -> Result<(), String> {
-        if let Some(text) = line.strip_prefix("expect ") {
+        if line.starts_with("description ") {
+            description(line, &mut self.description)?;
+        } else if let Some(text) = line.strip_prefix("expect ") {
             let (status, assumption) = match text.split_once(" assuming ") {
                 Some((status, id)) => (status.trim(), identifier(id.trim())?),
                 None => (text.trim(), String::new()),
@@ -59,7 +55,7 @@ impl Case {
             }
             self.facts.push(Clause::parse(line)?);
         } else {
-            return Err("expected 'given', 'fact', 'suggest' or 'expect' in a case".to_string());
+            return Err("expected 'description', 'given', 'fact', 'suggest' or 'expect' in a case".to_string());
         }
         Ok(())
     }
@@ -131,23 +127,73 @@ impl Case {
 
 #[derive(Default)]
 pub struct Specification {
+    pub headers: Vec<Header>,
+    pub input_descriptions: BTreeMap<String, String>,
+    pub question_descriptions: BTreeMap<String, String>,
     pub policy: Knowledge,
     pub program: Program,
     pub cases: Vec<Case>,
 }
 
 impl Specification {
+    fn question_or_input(&mut self, line: &str) -> Result<(), String> {
+        let mut tokens = Tokens::new(line)?;
+        let kind = tokens.name()?;
+        let negative = kind == "input" && tokens.take("!");
+        let mut name = tokens.name()?;
+        if negative {
+            name = format!("!{name}");
+        }
+        let meaning = tokens.description()?;
+        tokens.finish()?;
+        self.policy.add(&format!("{kind} {name}"))?;
+        let descriptions = if kind == "input" {
+            &mut self.input_descriptions
+        } else {
+            &mut self.question_descriptions
+        };
+        if !meaning.is_empty() && descriptions.insert(name.clone(), meaning).is_some() {
+            return Err(format!("duplicate description for '{kind} {name}'"));
+        }
+        Ok(())
+    }
+
     pub fn read(&mut self, path: &str, source: &str) -> Result<(), String> {
         let mut lines = source.lines().enumerate();
+        let mut first = true;
+        let mut header = None;
+        let mut closed = false;
         while let Some((index, raw)) = lines.next() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
             let location = format!("{path}:{}", index + 1);
-            if line.starts_with("entity ") || line.starts_with("predicate ") || line.starts_with("theorem ") {
-                let declaration = typed_block(line, &mut lines).map_err(|error| format!("{location}: {error}"))?;
-                self.program.declare(&declaration).map_err(|error| format!("{location}: {error}"))?;
+            if closed {
+                return Err(format!("{location}: unexpected content after spec"));
+            }
+            if let Some(name) = line.strip_prefix("spec ") {
+                if !first {
+                    return Err(format!("{location}: a spec must wrap the entire file"));
+                }
+                let name = name.strip_suffix('{')
+                    .ok_or_else(|| format!("{location}: expected 'spec Name {{'"))?;
+                let name = identifier(name.trim()).map_err(|error| format!("{location}: {error}"))?;
+                header = Some(Header { name, description: String::new() });
+            } else if line == "}" {
+                let item = header.take().ok_or_else(|| format!("{location}: unmatched '}}'"))?;
+                self.headers.push(item);
+                closed = true;
+            } else if line.starts_with("description ") {
+                let item = header.as_mut().ok_or_else(|| format!("{location}: description needs a spec block"))?;
+                description(line, &mut item.description).map_err(|error| format!("{location}: {error}"))?;
+            } else if line.starts_with("type ") || line.starts_with("entity ")
+                || line.starts_with("predicate ") || line.starts_with("theorem ")
+            {
+                let tokens = Tokens::block(line, &mut lines).map_err(|error| format!("{location}: {error}"))?;
+                self.program.declare(tokens).map_err(|error| format!("{location}: {error}"))?;
+            } else if line.starts_with("input ") || line.starts_with("ask ") {
+                self.question_or_input(line).map_err(|error| format!("{location}: {error}"))?;
             } else if let Some(header) = line.strip_prefix("case ") {
                 let name = header.strip_suffix('{').ok_or_else(|| format!("{location}: expected 'case name {{'"))?;
                 let name = identifier(name.trim()).map_err(|error| format!("{location}: {error}"))?;
@@ -162,9 +208,9 @@ impl Specification {
                         break;
                     }
                     if body.starts_with("given ") {
-                        let input = typed_block(body, &mut lines)
+                        let input = Tokens::block(body, &mut lines)
                             .map_err(|error| format!("{path}:{}: {error}", number + 1))?;
-                        scenario.add(&input).map_err(|error| format!("{path}:{}: {error}", number + 1))?;
+                        scenario.add(input.source.trim()).map_err(|error| format!("{path}:{}: {error}", number + 1))?;
                     } else if !body.is_empty() && !body.starts_with('#') {
                         scenario.add(body).map_err(|error| format!("{path}:{}: {error}", number + 1))?;
                     }
@@ -174,6 +220,10 @@ impl Specification {
             } else {
                 self.policy.add(line).map_err(|error| format!("{location}: {error}"))?;
             }
+            first = false;
+        }
+        if let Some(item) = header {
+            return Err(format!("{path}: unclosed spec '{}'", item.name));
         }
         Ok(())
     }

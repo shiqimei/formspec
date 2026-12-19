@@ -1,9 +1,9 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 
 POLICIES = {
-    "Cancellation": "cancellation/requirements.fs",
-    "Delivery": "delivery/requirements.fs",
-    "Release": "release/requirements.fs",
+    "Cancellation": "cancellation/requirements.spec",
+    "Delivery": "delivery/requirements.spec",
+    "Release": "release/requirements.spec",
 }
 
 [

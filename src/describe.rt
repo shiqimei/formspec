@@ -1,0 +1,157 @@
+use crate::knowledge::Clause;
+use crate::spec::{Case, Specification};
+use crate::typed::Binding;
+
+fn quote(value: &str) -> String {
+    let mut output = String::from("\"");
+    for character in value.chars() {
+        match character {
+            '"' => output.push_str("\\\""),
+            '\\' => output.push_str("\\\\"),
+            '\n' => output.push_str("\\n"),
+            '\r' => output.push_str("\\r"),
+            '\t' => output.push_str("\\t"),
+            control if control < ' ' => output.push_str(&format!("\\u{:04x}", control as u32)),
+            other => output.push(other),
+        }
+    }
+    output.push('"');
+    output
+}
+
+fn group(open: &str, entries: Vec<String>, close: &str) -> String {
+    if entries.is_empty() {
+        return format!("{open}{close}");
+    }
+    let content = entries.join(",\n").replace("\n", "\n  ");
+    format!("{open}\n  {content}\n{close}")
+}
+
+fn object(fields: &[(&str, String)]) -> String {
+    let entries = fields.iter().map(|(key, value)| format!("{}: {value}", quote(key))).collect();
+    group("{", entries, "}")
+}
+
+fn array(entries: Vec<String>) -> String {
+    group("[", entries, "]")
+}
+
+fn named(name: &str, description: &str) -> String {
+    object(&[("name", quote(name)), ("description", quote(description))])
+}
+
+fn semantics(typed: bool) -> String {
+    let mut entries = vec![
+        ("description", quote("Context for human review. The formal expressions determine the result.")),
+        ("ask", quote("The decision to evaluate in each independent case.")),
+        ("expect", quote("An assertion about the first question. It supplies no evidence. An assuming entry applies only to that assumption.")),
+    ];
+    if typed {
+        entries.extend([
+            ("Bool", quote("A known truth value. True supports the question and false opposes it.")),
+            ("Nat", quote("A nonnegative integer. Named quantities are distinct types. Values use the declared units without conversion.")),
+            ("predicate", quote("A Boolean function. ! means negation, & means and, | means or, and -> means implication.")),
+            ("theorem", quote("A property to prove with AnTT. This description alone gives no proof verdict.")),
+            ("forall", quote("The property must hold for every value of the declared type.")),
+            ("exists", quote("At least one value of the declared type must satisfy the property.")),
+            ("witness", quote("One expression per existential, in declaration order. It can depend on earlier variables.")),
+        ]);
+    } else {
+        entries.extend([
+            ("input", quote("Each sign is independent. ! requires explicit negative evidence. Missing reports establish neither sign.")),
+            ("fact", quote("A confirmed report supplies evidence for a signed claim.")),
+            ("rule", quote("All premises joined by & must hold to derive the claim after ->.")),
+            ("suggest", quote("Inactive until explicitly assumed for one run.")),
+            ("outcomes", quote("Positive only means supported, negative only means opposed, neither means unknown and both mean conflict.")),
+        ]);
+    }
+    object(&entries)
+}
+
+fn bindings(fields: &[Binding]) -> String {
+    array(fields.iter().map(|field| object(&[
+        ("name", quote(&field.name)),
+        ("type", quote(&field.ty)),
+        ("description", quote(&field.description)),
+    ])).collect())
+}
+
+fn clauses(items: &[Clause]) -> String {
+    array(items.iter().map(|clause| {
+        let kind = if clause.suggested { "suggest" } else if clause.premises.is_empty() { "fact" } else { "rule" };
+        object(&[
+            ("kind", quote(kind)),
+            ("id", quote(&clause.id)),
+            ("statement", quote(&clause.formula())),
+            ("source", quote(&clause.source)),
+        ])
+    }).collect())
+}
+
+fn scenario(case: &Case) -> String {
+    let mut fields = vec![("name", quote(&case.name)), ("description", quote(&case.description))];
+    if let Some(given) = &case.given {
+        fields.push(("given", quote(given)));
+    } else {
+        fields.push(("clauses", clauses(&case.facts)));
+    }
+    fields.push(("expectations", array(case.expectations.iter().map(|(id, status)| {
+        if id.is_empty() {
+            object(&[("status", quote(status))])
+        } else {
+            object(&[("status", quote(status)), ("assuming", quote(id))])
+        }
+    }).collect())));
+    object(&fields)
+}
+
+impl Specification {
+    pub fn describe(&self) -> String {
+        let typed = !self.program.is_empty();
+        let mut fields = vec![
+            ("language", quote("FormSpec")),
+            ("specs", array(self.headers.iter().map(|item| named(&item.name, &item.description)).collect())),
+            ("model", quote(if typed { "typed" } else { "signed_evidence" })),
+            ("questions", array(self.policy.queries.iter().map(|name| {
+                let meaning = self.question_descriptions.get(name).map(|value| value.as_str()).unwrap_or("");
+                named(name, meaning)
+            }).collect())),
+            ("semantics", semantics(typed)),
+        ];
+        if typed {
+            fields.push(("types", array(self.program.quantities.iter().map(|quantity| object(&[
+                ("name", quote(&quantity.name)),
+                ("base", quote("Nat")),
+                ("unit", quote(&quantity.unit)),
+                ("currency", quote(&quantity.currency)),
+                ("description", quote(&quantity.description)),
+            ])).collect())));
+            fields.push(("entities", array(self.program.entities.iter().map(|entity| object(&[
+                ("name", quote(&entity.name)),
+                ("description", quote(&entity.description)),
+                ("fields", bindings(&entity.fields)),
+            ])).collect())));
+            fields.push(("predicates", array(self.program.predicates.iter().map(|predicate| object(&[
+                ("name", quote(&predicate.name)),
+                ("description", quote(&predicate.description)),
+                ("parameters", bindings(&predicate.parameters)),
+                ("expression", quote(&predicate.expression)),
+            ])).collect())));
+            fields.push(("theorems", array(self.program.theorems.iter().map(|theorem| object(&[
+                ("name", quote(&theorem.name)),
+                ("description", quote(&theorem.description)),
+                ("statement", quote(&theorem.statement)),
+                ("witnesses", array(theorem.witnesses.iter().map(|term| quote(term)).collect())),
+            ])).collect())));
+        } else {
+            fields.push(("inputs", array(self.policy.inputs.iter().map(|input| {
+                let name = input.text();
+                let meaning = self.input_descriptions.get(&name).map(|value| value.as_str()).unwrap_or("");
+                named(&name, meaning)
+            }).collect())));
+            fields.push(("clauses", clauses(&self.policy.clauses)));
+        }
+        fields.push(("cases", array(self.cases.iter().map(scenario).collect())));
+        object(&fields)
+    }
+}

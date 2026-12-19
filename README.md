@@ -1,42 +1,53 @@
 # FormSpec
 
-Should a domestic order for exactly 5,000 cents qualify for free delivery?
-What if the customer is a Plus member and spends only one cent?
+What does `subtotal >= 5000` mean? In the checkout demo it means at least
+50 US dollars in merchandise before shipping and tax. The specification
+defines the unit, currency and scope of the comparison alongside the rule.
 
 FormSpec is a requirements language written in Rattle. An agent translates
-the request into a single `requirements.fs` file. Review the types, decisions,
+the request into a single `requirements.spec` file. Review the types, decisions,
 properties and examples together, run the examples, then prove the properties
 and check the implementation against the generated AnTT contract.
 
-Here is a runnable excerpt from [checkout](demos/delivery/requirements.fs).
+Here is a runnable excerpt from [checkout](demos/delivery/requirements.spec).
 
 ```text
-entity Order {
-    subtotal: Money
-    domestic: Bool
-    plus_member: Bool
-}
+spec Delivery {
+    description "Decide whether checkout should offer free delivery for one order."
 
-predicate free_delivery(order: Order) {
-    order.domestic & (order.subtotal >= 5000 | order.plus_member)
-}
+    type Money = Nat {
+        unit "cent"
+        currency "USD"
+    }
 
-theorem threshold_inclusive {
-    forall order: Order,
-        order.domestic & order.subtotal >= 5000 -> free_delivery(order)
-}
+    entity Order {
+        subtotal: Money description "Merchandise subtotal before shipping and tax."
+        domestic: Bool description "The delivery address is in the United States."
+        plus_member: Bool description "The customer has an active Plus membership at checkout."
+    }
 
-theorem membership_can_waive_the_minimum {
-    exists order: Order,
-        order.subtotal < 5000 & free_delivery(order)
-    witness Order { subtotal: 1, domestic: true, plus_member: true }
-}
+    predicate free_delivery(order: Order) {
+        description "US orders qualify at $50.00 or more. Plus members qualify at any US subtotal."
+        order.domestic & (order.subtotal >= 5000 | order.plus_member)
+    }
 
-ask free_delivery
+    theorem threshold_inclusive {
+        forall order: Order,
+            order.domestic & order.subtotal >= 5000 -> free_delivery(order)
+    }
 
-case boundary {
-    given Order { subtotal: 5000, domestic: true, plus_member: false }
-    expect supported
+    theorem membership_can_waive_the_minimum {
+        exists order: Order,
+            order.subtotal < 5000 & free_delivery(order)
+        witness Order { subtotal: 1, domestic: true, plus_member: true }
+    }
+
+    ask free_delivery description "Does this order qualify for free delivery?"
+
+    case boundary {
+        given Order { subtotal: 5000, domestic: true, plus_member: false }
+        expect supported
+    }
 }
 ```
 
@@ -45,6 +56,26 @@ case boundary {
 AnTT checks that the witness satisfies the property. `expect` checks the
 computed answer and never supplies evidence.
 
+## Read a specification as an agent
+
+After [setup](#setup), use `make describe` to print a JSON description of
+checkout. To inspect a different decision, pass its `.spec` file.
+
+```sh
+make describe SPEC=demos/cancellation/requirements.spec
+```
+
+The [description generator](src/describe.rt) reads the same declarations
+as the checker. It pairs business descriptions with the formal expressions,
+questions and expected outcomes. In the cancellation demo, `!shipped` means
+the warehouse explicitly confirmed that the order has yet to ship. An empty
+ledger supports a different claim. The report lists the proposed connection
+as an inactive `suggest` and keeps both expected outcomes visible.
+
+The JSON is a view of the specification. Edit the `.spec` file to change it.
+AnTT checks the formal properties. Reviewers check that the descriptions,
+units and input mappings match the intended business meaning.
+
 ## Run the demos
 
 After [setup](#setup), run the following commands from the repository root.
@@ -52,15 +83,15 @@ The translations are checked in. No model or API key is needed.
 
 ```sh
 make demo
-make prove SPEC=demos/delivery/requirements.fs
-make verify CASE='--case boundary demos/delivery/requirements.fs'
+make prove SPEC=demos/delivery/requirements.spec
+make verify CASE='--case boundary demos/delivery/requirements.spec'
 ```
 
 | Executable requirements | Rattle implementation | What to check |
 | --- | --- | --- |
-| [Delivery](demos/delivery/requirements.fs) | [`free_delivery`](demos/src/delivery.rt) | The threshold includes 5,000 cents. International orders always incur a charge. |
-| [Cancellation](demos/cancellation/requirements.fs) | [`can_cancel`](demos/src/cancellation.rt) | Does an empty ledger establish that the order has yet to ship? |
-| [Release](demos/release/requirements.fs) | [`may_deploy`](demos/src/release.rt) | A waiver and passing checks permit a release while a freeze forbids it. |
+| [Delivery](demos/delivery/requirements.spec) | [`free_delivery`](demos/src/delivery.rt) | The threshold includes 5,000 cents. International orders always incur a charge. |
+| [Cancellation](demos/cancellation/requirements.spec) | [`can_cancel`](demos/src/cancellation.rt) | Does an empty ledger establish that the order has yet to ship? |
+| [Release](demos/release/requirements.spec) | [`may_deploy`](demos/src/release.rt) | A waiver and passing checks permit a release while a freeze forbids it. |
 
 `make demo` checks three Rattle implementations, compares their results
 with all 13 default cases and checks 14 AnTT scenario certificates. The
@@ -79,7 +110,8 @@ cancellation/ledger assuming complete_ledger supported
 ## Follow one decision through the compiler
 
 ```text
-Human request → Agent-authored requirements.fs
+Human request → Agent-authored requirements.spec
+                  ├─ Descriptions, declarations and cases → JSON for agents
                   ├─ Cases → FormSpec evaluation → AnTT scenario certificates
                   └─ Types, predicates, theorems → AnTT contracts and proofs
                                                      ↓
@@ -92,7 +124,7 @@ Human request → Agent-authored requirements.fs
    propositions. Inspect `bazel-bin/demos/specs/Delivery.antt` after `make demo`.
 2. The [bindings](demos/specs/Bindings.antt) build an `Order` from the
    checkout arguments and call `free_delivery` and `charge_delivery`.
-   The comparisons come directly from the `.fs` file.
+   The comparisons come directly from the `.spec` file.
 3. Rattle checks this [implementation](demos/src/delivery.rt) for every
    combination of its Boolean inputs and every `u32` subtotal.
 
@@ -114,8 +146,8 @@ theorems intact.
 ```sh
 mkdir -p build
 sed 's/order.subtotal >= 5000 |/order.subtotal > 5000 |/' \
-  demos/delivery/requirements.fs > build/exclusive.fs
-make prove SPEC=build/exclusive.fs
+  demos/delivery/requirements.spec > build/exclusive.spec
+make prove SPEC=build/exclusive.spec
 ```
 
 AnTT rejects `threshold_inclusive`. Its counterexample has `domestic = true`,
@@ -139,12 +171,12 @@ Run the case with the proposal disabled, then enable it for one run.
 
 ```sh
 make verify
-make verify CASE='--case ledger --assume complete_ledger demos/cancellation/requirements.fs'
+make verify CASE='--case ledger --assume complete_ledger demos/cancellation/requirements.spec'
 ```
 
 The [language guide](GUIDE.md) shows how adding an independent carrier report
 exposes a conflict. Use the [agent instructions](demos/TRANSLATE.md) to turn
-another request into a reviewable `.fs` specification.
+another request into a reviewable `.spec` specification.
 
 ## What the proofs cover
 

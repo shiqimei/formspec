@@ -1,7 +1,7 @@
 # FormSpec language guide
 
 Each demo keeps its requirements, properties, examples and expected answers
-in `requirements.fs`. Choose **typed predicates** for decisions over known
+in `requirements.spec`. Choose **typed predicates** for decisions over known
 data or **signed evidence** for reports that can be missing or contradictory.
 The compiler currently accepts one of these two models per invocation.
 
@@ -11,23 +11,26 @@ After [setup](README.md#setup), run these commands from the repository root.
 
 ```sh
 make formspec
-bazel-bin/formspec demos/delivery/requirements.fs
-bazel-bin/formspec --case boundary demos/delivery/requirements.fs
-bazel-bin/formspec --emit-contract /dev/stdout demos/delivery/requirements.fs
-make prove SPEC=demos/delivery/requirements.fs
-make verify CASE='--case boundary demos/delivery/requirements.fs'
+bazel-bin/formspec --describe demos/delivery/requirements.spec
+bazel-bin/formspec demos/delivery/requirements.spec
+bazel-bin/formspec --case boundary demos/delivery/requirements.spec
+bazel-bin/formspec --emit-contract /dev/stdout demos/delivery/requirements.spec
+make prove SPEC=demos/delivery/requirements.spec
+make verify CASE='--case boundary demos/delivery/requirements.spec'
 ```
 
 | Operation | Result |
 | --- | --- |
-| `formspec FILE.fs` | Evaluates all default cases. With no cases it evaluates the active evidence or prints the typed AnTT module. |
+| `formspec FILE.spec` | Evaluates all default cases. With no cases it evaluates the active evidence or prints the typed AnTT module. |
+| `--describe` | Validates declarations and prints a JSON description of the inputs, logic and scenarios. |
 | `--case NAME` | Evaluates one named case and checks the matching expectation. |
 | `--assume ID` | Activates a suggested fact or rule for this run. Repeat to combine suggestions. |
 | `--emit-contract PATH` | Writes a general AnTT contract. Cases are validated and excluded from the contract. |
 | `--emit-antt PATH` | Writes a scenario certificate. Select one case if the file has cases. |
 | `--list-cases` | Prints the inputs for the demo runner without checking the expected answers. |
-| `make prove SPEC=FILE.fs` | Generates and checks the contract and its theorems with AnTT. |
-| `make verify CASE='--case NAME FILE.fs'` | Checks one scenario with AnTT and prints its report. |
+| `make describe SPEC=FILE.spec` | Builds the CLI and writes the JSON description to standard output. Defaults to delivery. |
+| `make prove SPEC=FILE.spec` | Generates and checks the contract and its theorems with AnTT. |
+| `make verify CASE='--case NAME FILE.spec'` | Checks one scenario with AnTT and prints its report. |
 | `make demo` | Builds the Rattle programs, checks their contracts, runs the cases and rechecks the scenario certificates with both AnTT Core kernels. |
 
 The CLI exits with status 2 on malformed input, a type error or a failed
@@ -41,16 +44,89 @@ prefixes free for generated declarations. Use `#` for a comment on its own
 line. Put the opening brace of a declaration on its first line. Write each
 case statement on its own line and close the case with `}` on a separate line.
 
+## Describing a decision
+
+Use `spec Name { ... }` to give a file a name and scope. A named block
+wraps the entire file. Small fragments can omit the wrapper. When combining
+files the declarations share one namespace and the JSON report retains
+each named block's purpose in `specs`.
+
+```text
+spec Stock {
+    description "Decide whether a warehouse can fill a request from current stock."
+
+    type Items = Nat {
+        unit "piece"
+        description "Count individually sellable pieces, including loose items."
+    }
+
+    entity Request {
+        description "One product at one warehouse."
+        available: Items description "Stock remaining after existing reservations."
+        requested: Items description "Pieces requested by this customer."
+    }
+
+    predicate can_fill(request: Request) {
+        description "The warehouse must be able to fill the entire request."
+        request.requested <= request.available
+    }
+
+    ask can_fill description "Can we fill this request now?"
+
+    case exact {
+        description "The customer requests the last available pieces."
+        given Request { available: 3, requested: 3 }
+        expect supported
+    }
+}
+```
+
+| Where | How to describe it |
+| --- | --- |
+| `spec`, `entity`, `predicate`, `theorem`, `case` | Put `description "..."` first inside the block. |
+| Numeric `type` | Use `description`, `unit` and optionally `currency` inside the block. |
+| Field or predicate parameter | Follow its type with `description "..."`. The description can start on the next line. |
+| `input`, `ask` | Append `description "..."` on the same line. Each signed input has its own meaning. |
+| `rule`, `fact`, `suggest` | Supply the source or reason after `\|`. |
+
+Each attribute takes a nonblank double-quoted string and may appear once.
+Inside a string, `#` and braces are ordinary text. Use `\"` for a quote,
+`\\` for a backslash and `\n`, `\r` or `\t` for whitespace.
+
+`--describe` prints JSON with `language`, `specs`, `model`, `semantics`,
+`questions` and `cases`. `semantics` explains the operators and the role of
+each declaration in this model. Typed reports include `types`, `entities`, `predicates` and
+`theorems` with the original formulas and witnesses. Evidence reports
+include `inputs` and `clauses`, with each suggestion labeled separately.
+Missing descriptions appear as empty strings. The report lists expectations
+as written. Run the cases to check them and `make prove` to check theorems.
+`make demo` also exports one JSON report per demo to `demos/build/`.
+
+Descriptions and units help people interpret the formulas. They never add
+facts or change a theorem. A reviewer should resolve any disagreement
+between prose and logic before implementation.
+
 ## Typed predicates
 
 ### Types and expressions
 
-`Bool` has values `true` and `false`. `Nat` counts whole units. `Money`
-counts whole cents. Both numeric types are nonnegative. Decimal integer
-literals can stand for either type. A `Money` variable and a `Nat` variable
-cannot be compared or substituted for one another.
+`Bool` has values `true` and `false`. `Nat` counts whole nonnegative units.
+Declare `type Name = Nat { ... }` before its first use to introduce a distinct
+quantity. Each name has its own type even if two declarations use identical
+units. A quantity with `currency` needs a `unit` and a currency code of three
+uppercase letters. The compiler checks the spelling pattern only. It performs
+no scaling, exchange or rounding. `Money` used without a declaration still
+denotes whole cents with unspecified currency.
+
+Integer literals take their type from context. A `Money` variable and a
+`Nat` variable cannot be compared or substituted for one another.
 
 ```text
+type Money = Nat {
+    unit "cent"
+    currency "USD"
+}
+
 entity Basket {
     subtotal: Money
     items: Nat
@@ -97,7 +173,7 @@ negates a comparison. `!subtotal` is a type error.
 
 ### Theorems and quantifiers
 
-The [delivery specification](demos/delivery/requirements.fs) states that a
+The [delivery specification](demos/delivery/requirements.spec) states that a
 Plus member can qualify for free delivery at every subtotal.
 
 ```text
@@ -125,7 +201,7 @@ An invalid witness can fail even if another witness would work. Proof search
 is incomplete.
 
 FormSpec parses numeric literals and evaluates concrete scenarios as `u64`.
-Both numeric types lower to AnTT's unbounded `ℕ`. The Rattle delivery
+All numeric types lower to AnTT's unbounded `ℕ`. The Rattle delivery
 function accepts `u32` cents, so its implementation guarantee covers that
 range. The demo runner rejects larger subtotals.
 
@@ -140,15 +216,15 @@ using `refl`. A case can never establish a general theorem.
 
 ## Signed evidence
 
-The [cancellation specification](demos/cancellation/requirements.fs) treats
+The [cancellation specification](demos/cancellation/requirements.spec) treats
 `shipped` and `!shipped` as independent claims. A missing shipment report
 leaves both signs open. This differs from Boolean negation on a known value.
 
 ```text
 input paid
-input !shipped
-input shipped
-input !dispatch_in_ledger
+input !shipped description "The warehouse explicitly confirms the order has not shipped."
+input shipped description "The carrier confirms pickup."
+input !dispatch_in_ledger description "The ledger search found no dispatch entry."
 
 rule cancel_unshipped: paid & !shipped -> can_cancel | The warehouse confirmed a paid order has yet to ship.
 rule block_shipped: shipped -> !can_cancel | A shipment confirmation forbids cancellation.
@@ -206,8 +282,8 @@ the original expectation for this exploration. It still generates a
 certificate for the combined evidence.
 
 ```sh
-make verify CASE='--case ledger demos/cancellation/requirements.fs demos/cancellation/carrier.fs'
-make verify CASE='--case ledger --assume complete_ledger demos/cancellation/requirements.fs demos/cancellation/carrier.fs'
+make verify CASE='--case ledger demos/cancellation/requirements.spec demos/cancellation/carrier.spec'
+make verify CASE='--case ledger --assume complete_ledger demos/cancellation/requirements.spec demos/cancellation/carrier.spec'
 ```
 
 | Reports | Assume `complete_ledger` | `can_cancel` |
@@ -228,7 +304,7 @@ facts and suggestions in case blocks for contract generation.
 The generated `Inputs` record has one field per input sign. Each `answer_`
 function returns a pair of Booleans in positive, negative order. An undefined
 sign returns `false`. Both signs may be `true`. Inspect a generated contract
-with `bazel-bin/formspec --emit-contract /dev/stdout demos/release/requirements.fs`.
+with `bazel-bin/formspec --emit-contract /dev/stdout demos/release/requirements.spec`.
 
 ## Connecting the demos
 

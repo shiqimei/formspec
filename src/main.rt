@@ -2,17 +2,20 @@
 
 mod certificate;
 mod contract;
+mod describe;
 mod kernel;
 mod knowledge;
 mod spec;
+mod syntax;
 mod typed;
 
 use knowledge::Evaluation;
 use spec::{Case, Specification};
 
-const USAGE: &str = "Usage: formspec [--case NAME] [--emit-antt PATH] [--assume ID]... FILE.fs...
-       formspec --list-cases FILE.fs
-       formspec --emit-contract PATH FILE.fs...";
+const USAGE: &str = "Usage: formspec [--case NAME] [--emit-antt PATH] [--assume ID]... FILE.spec...
+       formspec --describe FILE.spec...       Print a JSON description of the specification
+       formspec --list-cases FILE.spec
+       formspec --emit-contract PATH FILE.spec...";
 
 fn report(evaluation: &Evaluation<'_>) {
     for name in evaluation.queries {
@@ -91,6 +94,7 @@ fn run() -> Result<(), String> {
     let mut contract = false;
     let mut selected = None;
     let mut list = false;
+    let mut describe = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--emit-antt" | "--emit-contract" => {
@@ -101,6 +105,7 @@ fn run() -> Result<(), String> {
                 output = Some(args.next().ok_or_else(|| format!("{arg} needs a file path"))?);
             }
             "--list-cases" => list = true,
+            "--describe" => describe = true,
             "--case" => {
                 if selected.is_some() {
                     return Err("select only one case".to_string());
@@ -109,7 +114,7 @@ fn run() -> Result<(), String> {
             }
             "--assume" => assumptions.push(args.next().ok_or("--assume needs a suggestion id")?),
             "--help" => {
-                if output.is_some() || !inputs.is_empty() || !assumptions.is_empty() || selected.is_some() || list || args.next().is_some() {
+                if output.is_some() || !inputs.is_empty() || !assumptions.is_empty() || selected.is_some() || list || describe || args.next().is_some() {
                     return Err(USAGE.to_string());
                 }
                 println!("{USAGE}");
@@ -135,9 +140,13 @@ fn run() -> Result<(), String> {
     }
     spec.validate()?;
     let extra_evidence = !standalone && spec.policy.clauses.iter().any(|clause| clause.premises.is_empty());
-    if list {
-        if output.is_some() || selected.is_some() || !assumptions.is_empty() {
+    if list || describe {
+        if output.is_some() || selected.is_some() || !assumptions.is_empty() || (list && describe) {
             return Err(USAGE.to_string());
+        }
+        if describe {
+            println!("{}", spec.describe());
+            return Ok(());
         }
         return spec.list();
     }

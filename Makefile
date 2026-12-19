@@ -1,7 +1,7 @@
-CASE ?= --case ledger demos/cancellation/requirements.fs
-SPEC ?= demos/delivery/requirements.fs
+CASE ?= --case ledger demos/cancellation/requirements.spec
+SPEC ?= demos/delivery/requirements.spec
 
-.PHONY: demo formspec verify prove
+.PHONY: demo formspec describe verify prove
 
 demo:
 	bazel build //:formspec //demos:decisions
@@ -11,8 +11,9 @@ demo:
 	: > demos/build/Lib.antt; \
 	: > demos/build/rattle.txt; \
 	: > demos/build/assumptions.txt; \
-	for file in demos/*/requirements.fs; do \
+	for file in demos/*/requirements.spec; do \
 		suite=$${file%/*}; suite=$${suite#demos/}; \
+		bazel-bin/formspec --describe "$$file" > "demos/build/$$suite.json"; \
 		bazel-bin/formspec --list-cases "$$file" > "demos/build/$$suite.cases"; \
 		test -s "demos/build/$$suite.cases"; \
 		while read -r row assumption arguments; do \
@@ -44,7 +45,10 @@ demo:
 	@cat demos/build/rattle.txt demos/build/assumptions.txt
 
 formspec:
-	bazel build //:formspec
+	@bazel build //:formspec >&2
+
+describe: formspec
+	@bazel-bin/formspec --describe $(SPEC)
 
 prove: formspec
 	@mkdir -p build

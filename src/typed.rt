@@ -1,20 +1,70 @@
 use crate::contract::antt_module;
-use crate::knowledge::identifier;
+use crate::syntax::Tokens;
 
-struct Binding {
-    name: String,
-    ty: String,
+#[derive(Default)]
+pub struct Quantity {
+    pub name: String,
+    pub unit: String,
+    pub currency: String,
+    pub description: String,
 }
 
-struct Entity {
-    name: String,
-    fields: Vec<Binding>,
+impl Quantity {
+    fn parse(name: String, tokens: &mut Tokens) -> Result<Self, String> {
+        tokens.require("=")?;
+        tokens.require("Nat")?;
+        tokens.require("{")?;
+        let mut quantity = Self { name, ..Self::default() };
+        while !tokens.take("}") {
+            let key = tokens.name()?;
+            let field = match key.as_str() {
+                "unit" => &mut quantity.unit,
+                "currency" => &mut quantity.currency,
+                "description" => &mut quantity.description,
+                _ => return Err(format!("unknown type attribute '{key}'")),
+            };
+            if !field.is_empty() {
+                return Err(format!("duplicate type attribute '{key}'"));
+            }
+            *field = tokens.string()?;
+        }
+        if !quantity.currency.is_empty() {
+            if quantity.unit.is_empty() {
+                return Err("a currency needs a unit".to_string());
+            }
+            if quantity.currency.len() != 3 || !quantity.currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+                return Err("currency must be three uppercase letters".to_string());
+            }
+        }
+        Ok(quantity)
+    }
 }
 
-struct Predicate {
-    name: String,
-    parameters: Vec<Binding>,
+pub struct Binding {
+    pub name: String,
+    pub ty: String,
+    pub description: String,
+}
+
+pub struct Entity {
+    pub name: String,
+    pub fields: Vec<Binding>,
+    pub description: String,
+}
+
+pub struct Predicate {
+    pub name: String,
+    pub parameters: Vec<Binding>,
+    pub description: String,
+    pub expression: String,
     body: usize,
+}
+
+pub struct Theorem {
+    pub name: String,
+    pub description: String,
+    pub statement: String,
+    pub witnesses: Vec<String>,
 }
 
 enum Operation {
@@ -35,9 +85,10 @@ struct Term {
 
 #[derive(Default)]
 pub struct Program {
-    entities: Vec<Entity>,
-    predicates: Vec<Predicate>,
-    theorems: Vec<String>,
+    pub quantities: Vec<Quantity>,
+    pub entities: Vec<Entity>,
+    pub predicates: Vec<Predicate>,
+    pub theorems: Vec<Theorem>,
     terms: Vec<Term>,
     module: String,
 }
@@ -48,93 +99,28 @@ pub struct Instance {
     call: String,
 }
 
-fn antt_type(ty: &str) -> &str {
-    match ty {
-        "Money" | "Nat" => "ℕ",
-        _ => ty,
-    }
-}
-
-fn numeric(ty: &str) -> bool {
-    matches!(ty, "Nat" | "Money" | "number")
-}
-
-fn compatible(expected: &str, actual: &str) -> bool {
-    expected == actual || (actual == "number" && numeric(expected))
-}
-
-fn check_type(expected: &str, actual: &str) -> Result<(), String> {
-    if !compatible(expected, actual) {
-        return Err(format!("expected {expected}, found {actual}"));
-    }
-    Ok(())
-}
-
-struct Tokens {
-    words: Vec<String>,
-    index: usize,
-}
-
-impl Tokens {
-    fn new(source: &str) -> Result<Self, String> {
-        let mut words = Vec::new();
-        let mut rest = source.trim_start();
-        while !rest.is_empty() {
-            let length = if rest.starts_with("->") || rest.starts_with(">=")
-                || rest.starts_with("<=") || rest.starts_with("==") || rest.starts_with("!=")
-            {
-                2
-            } else if b"(){}.,:!&|<>".contains(&rest.as_bytes()[0]) {
-                1
-            } else {
-                rest.bytes().take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_').count()
-            };
-            if length == 0 {
-                return Err(format!("unexpected character near '{rest}'"));
-            }
-            words.push(rest[..length].to_string());
-            rest = rest[length..].trim_start();
-        }
-        Ok(Self { words, index: 0 })
+impl Program {
+    fn numeric(&self, ty: &str) -> bool {
+        matches!(ty, "Nat" | "number") || self.quantities.iter().any(|item| item.name == ty)
     }
 
-    fn peek(&self) -> &str {
-        self.words.get(self.index).map(|word| word.as_str()).unwrap_or("")
+    fn antt_type<'a>(&self, ty: &'a str) -> &'a str {
+        if self.numeric(ty) { "ℕ" } else { ty }
     }
 
-    fn take(&mut self, word: &str) -> bool {
-        if self.peek() != word {
-            return false;
-        }
-        self.index += 1;
-        true
+    fn compatible(&self, expected: &str, actual: &str) -> bool {
+        expected == actual || (actual == "number" && self.numeric(expected))
     }
 
-    fn require(&mut self, word: &str) -> Result<(), String> {
-        if !self.take(word) {
-            return Err(format!("expected '{word}', found '{}'", self.peek()));
+    fn check_type(&self, expected: &str, actual: &str) -> Result<(), String> {
+        if !self.compatible(expected, actual) {
+            return Err(format!("expected {expected}, found {actual}"));
         }
         Ok(())
     }
 
-    fn name(&mut self) -> Result<String, String> {
-        let value = identifier(self.peek())?;
-        self.index += 1;
-        Ok(value)
-    }
-
-    fn finish(&self) -> Result<(), String> {
-        if self.peek().is_empty() {
-            Ok(())
-        } else {
-            Err(format!("unexpected token '{}'", self.peek()))
-        }
-    }
-}
-
-impl Program {
     pub fn is_empty(&self) -> bool {
-        self.module.is_empty()
+        self.module.is_empty() && self.quantities.is_empty()
     }
 
     pub fn module(&self) -> String {
@@ -166,7 +152,7 @@ impl Program {
         }
     }
 
-    fn binding(&self, tokens: &mut Tokens, bindings: &[Binding]) -> Result<Binding, String> {
+    fn binding(&mut self, tokens: &mut Tokens, bindings: &[Binding]) -> Result<Binding, String> {
         let name = tokens.name()?;
         if matches!(name.as_str(), "true" | "false" | "forall" | "exists" | "witness")
             || bindings.iter().any(|prior| prior.name == name)
@@ -175,40 +161,45 @@ impl Program {
         }
         tokens.require(":")?;
         let ty = tokens.name()?;
-        if !matches!(ty.as_str(), "Bool" | "Money" | "Nat") && self.entity(&ty).is_none() {
+        if ty == "Money" && !self.numeric(&ty) {
+            self.quantities.push(Quantity { name: ty.clone(), unit: "cent".to_string(), ..Quantity::default() });
+        }
+        if ty == "number" || (ty != "Bool" && !self.numeric(&ty) && self.entity(&ty).is_none()) {
             return Err(format!("unknown type '{ty}'"));
         }
-        Ok(Binding { name, ty })
+        Ok(Binding { name, ty, description: tokens.description()? })
     }
 
-    pub fn declare(&mut self, source: &str) -> Result<(), String> {
-        let mut tokens = Tokens::new(source)?;
+    pub fn declare(&mut self, mut tokens: Tokens) -> Result<(), String> {
         let kind = tokens.name()?;
         let name = tokens.name()?;
-        if matches!(name.as_str(), "Bool" | "Money" | "Nat" | "number" | "true" | "false" | "not"
+        if matches!(name.as_str(), "Bool" | "true" | "false" | "not"
             | "leb" | "ltb" | "eqb" | "beq" | "refl" | "grind" | "forall" | "exists" | "witness")
+            || self.numeric(&name) || (name == "Money" && kind != "type")
             || name.starts_with("arg_") || name.starts_with("answer_")
             || self.entity(&name).is_some()
             || self.predicates.iter().any(|item| item.name == name)
-            || self.theorems.contains(&name)
+            || self.theorems.iter().any(|item| item.name == name)
         {
             return Err(format!("reserved or duplicate declaration '{name}'"));
         }
         match kind.as_str() {
+            "type" => self.quantities.push(Quantity::parse(name, &mut tokens)?),
             "entity" => {
                 tokens.require("{")?;
+                let description = tokens.description()?;
                 let mut fields = Vec::new();
                 let mut code = format!("\npub record {name} : Type 0 where\n");
                 while !tokens.take("}") {
                     let field = self.binding(&mut tokens, &fields)?;
-                    code.push_str(&format!("  pub {} : {}\n", field.name, antt_type(&field.ty)));
+                    code.push_str(&format!("  pub {} : {}\n", field.name, self.antt_type(&field.ty)));
                     fields.push(field);
                     tokens.take(",");
                 }
                 if fields.is_empty() {
                     return Err(format!("entity '{name}' needs a field"));
                 }
-                self.entities.push(Entity { name, fields });
+                self.entities.push(Entity { name, fields, description });
                 self.module.push_str(&code);
             }
             "predicate" => {
@@ -223,19 +214,22 @@ impl Program {
                 }
                 tokens.require(")")?;
                 tokens.require("{")?;
+                let description = tokens.description()?;
+                let start = tokens.index;
                 let body = self.expression(&mut tokens, &parameters, 1)?;
+                let expression = tokens.span(start);
                 tokens.require("}")?;
-                check_type("Bool", &self.terms[body].ty)?;
+                self.check_type("Bool", &self.terms[body].ty)?;
                 let mut signature = String::new();
                 let mut names = String::new();
                 for parameter in &parameters {
-                    signature.push_str(&format!("{} → ", antt_type(&parameter.ty)));
+                    signature.push_str(&format!("{} → ", self.antt_type(&parameter.ty)));
                     names.push_str(&format!(" arg_{}", parameter.name));
                 }
                 self.module.push_str(&format!(
                     "\nabbrev pub {name} : {signature}Bool\n{name}{names} = {}\n", self.terms[body].code
                 ));
-                self.predicates.push(Predicate { name, parameters, body });
+                self.predicates.push(Predicate { name, parameters, body, expression, description });
             }
             "theorem" => self.theorem(name, &mut tokens)?,
             _ => return Err(format!("unknown declaration '{kind}'")),
@@ -245,6 +239,8 @@ impl Program {
 
     fn theorem(&mut self, name: String, tokens: &mut Tokens) -> Result<(), String> {
         tokens.require("{")?;
+        let description = tokens.description()?;
+        let start = tokens.index;
         let mut variables = Vec::new();
         let mut existential = Vec::new();
         while matches!(tokens.peek(), "forall" | "exists") {
@@ -254,28 +250,32 @@ impl Program {
             tokens.require(",")?;
         }
         let body = self.expression(tokens, &variables, 1)?;
-        check_type("Bool", &self.terms[body].ty)?;
+        self.check_type("Bool", &self.terms[body].ty)?;
+        let formula = tokens.span(start);
         let mut statement = format!("({} ≡ true)", self.terms[body].code);
         let mut proof = "grind".to_string();
         let mut witnesses = Vec::new();
+        let mut examples = Vec::new();
         for (index, variable) in variables.iter().enumerate() {
             if existential[index] {
                 if !tokens.take("witness") {
                     return Err(format!("missing witness for '{}'", variable.name));
                 }
+                let start = tokens.index;
                 let term = self.expression(tokens, &variables[..index], 1)?;
-                check_type(&variable.ty, &self.terms[term].ty)?;
+                self.check_type(&variable.ty, &self.terms[term].ty)?;
+                examples.push(tokens.span(start));
                 witnesses.push(self.terms[term].code.clone());
             }
         }
         tokens.require("}")?;
         for (index, variable) in variables.iter().enumerate().rev() {
             let argument = format!("arg_{}", variable.name);
-            let binder = format!("({argument} : {})", antt_type(&variable.ty));
+            let binder = format!("({argument} : {})", self.antt_type(&variable.ty));
             if existential[index] {
                 let witness = witnesses.pop().unwrap();
                 statement = format!("({binder} × {statement})");
-                let ty = antt_type(&variable.ty);
+                let ty = self.antt_type(&variable.ty);
                 proof = format!("(let {argument} : {ty} = {witness} in ({argument}, {proof}))");
             } else {
                 statement = format!("({binder} → {statement})");
@@ -283,7 +283,7 @@ impl Program {
             }
         }
         self.module.push_str(&format!("\npub {name} : {statement}\n{name} = {proof}\n"));
-        self.theorems.push(name);
+        self.theorems.push(Theorem { name, description, statement: formula, witnesses: examples });
         Ok(())
     }
 
@@ -313,8 +313,8 @@ impl Program {
             let first = &self.terms[left];
             let second = &self.terms[right];
             let boolean = first.ty == "Bool" && second.ty == "Bool";
-            let numbers = numeric(&first.ty) && numeric(&second.ty)
-                && (compatible(&first.ty, &second.ty) || compatible(&second.ty, &first.ty));
+            let numbers = self.numeric(&first.ty) && self.numeric(&second.ty)
+                && (self.compatible(&first.ty, &second.ty) || self.compatible(&second.ty, &first.ty));
             let valid = match operator.as_str() {
                 "&" | "|" | "->" => boolean,
                 "==" | "!=" => boolean || numbers,
@@ -347,7 +347,7 @@ impl Program {
     fn primary(&mut self, tokens: &mut Tokens, scope: &[Binding]) -> Result<usize, String> {
         if tokens.take("!") {
             let operand = self.primary(tokens, scope)?;
-            check_type("Bool", &self.terms[operand].ty)?;
+            self.check_type("Bool", &self.terms[operand].ty)?;
             let code = format!("(not {})", self.terms[operand].code);
             return Ok(self.term("Bool".to_string(), code, Operation::Not(operand)));
         }
@@ -403,7 +403,7 @@ impl Program {
                 tokens.require(",")?;
             }
             let argument = self.expression(tokens, scope, 1)?;
-            check_type(&self.predicates[index].parameters[position].ty, &self.terms[argument].ty)?;
+            self.check_type(&self.predicates[index].parameters[position].ty, &self.terms[argument].ty)?;
             code.push_str(&format!(" {}", self.terms[argument].code));
             arguments.push(argument);
         }
@@ -428,7 +428,7 @@ impl Program {
             }
             tokens.require(":")?;
             let value = self.expression(tokens, scope, 1)?;
-            check_type(&self.entities[index].fields[position].ty, &self.terms[value].ty)?;
+            self.check_type(&self.entities[index].fields[position].ty, &self.terms[value].ty)?;
             values[position] = Some(value);
             if tokens.peek() != "}" {
                 tokens.require(",")?;
