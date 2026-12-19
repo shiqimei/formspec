@@ -5,3 +5,4 @@
 /bootstrap/build/
 /demos/build/
 /checks/build/
+/.validation.*/

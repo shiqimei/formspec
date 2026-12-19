@@ -2,10 +2,12 @@
 
 mod cancellation;
 mod delivery;
+mod refund;
 mod release;
 
 use cancellation::can_cancel;
 use delivery::free_delivery;
+use refund::approve;
 use release::may_deploy;
 
 fn flag(value: &str) -> Result<bool, String> {
@@ -24,6 +26,10 @@ fn decide(args: &[String]) -> Result<(bool, bool), String> {
         [topic, subtotal, domestic, plus] if topic == "delivery" => {
             let cents = subtotal.parse::<u32>().map_err(|_| "expected a u32 subtotal")?;
             Ok(free_delivery(flag(domestic)?, flag(plus)?, cents))
+        }
+        [topic, age, opened, sale, defect, refunded] if topic == "refund" => {
+            let seconds = age.parse::<u32>().map_err(|_| "expected a u32 age in seconds")?;
+            Ok(approve(seconds, flag(opened)?, flag(sale)?, flag(defect)?, flag(refunded)?))
         }
         [topic, approved, waiver, passed, frozen] if topic == "release" => {
             Ok(may_deploy(flag(approved)?, flag(waiver)?, flag(passed)?, flag(frozen)?))

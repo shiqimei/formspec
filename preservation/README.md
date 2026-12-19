@@ -27,12 +27,36 @@ and the corresponding `Meaning` below.
 | `rules` | For every input record and every question, each Boolean is true exactly when its sign follows from the source policy. |
 | `report` | Each certified status holds for the source clauses with the selected case and assumptions. Applicable expectations hold for the first question. |
 
-The [Makefile](../Makefile) independently reads the input files and writes
+The [input adapter](../checks/bind.sh) independently reads the input files and writes
 an additional theorem. Its conclusion includes the exact source strings
 in order, the case name, the list of assumptions, the requested output kind
 and `Compiler.Preserves` instantiated with the imported artifact. The demo
 build also compares each certified contract byte for byte with the module
 used to prove the Rattle implementation.
+
+## Check a generated obligation
+
+`formspec check` snapshots the ordered inputs and appends a one-theorem
+source file for each generated obligation. Each translation receives the
+same input and preservation checks as `make prove`. The additional
+`GoalNLink.antt` module requires `Review.Matches` for the requested
+obligation kind and intent ID.
+
+[Review.antt](src/Review.antt) independently walks the source book before
+that extra file. It recovers the formal predicate, parameter bindings,
+witnesses and implementation. It reconstructs a universally quantified
+implication in the requested direction or an existential with the listed
+witnesses. Equality checks the entire final theorem declaration. A proof
+of `approve(request) -> approve(request)` cannot certify refund soundness,
+even though that theorem is true.
+
+The [Rattle checker](../src/check.rt) plans the jobs and produces the
+report. The [Bash launcher](../checks/cli.sh) invokes AnTT and both Core
+kernels on a private project. If a batch fails, it rechecks each job as a
+complete project with a separate fresh cache. A generated statement can
+therefore fail without suppressing a valid proof in the other direction.
+Source theorems share the original contract. Its failure can block
+other jobs containing those declarations.
 
 ## Follow one proof
 
@@ -74,7 +98,7 @@ negative sign of `second`. The proof checks `supported` for `first` and
 - [Lexer](src/Lexer.antt), [Surface](src/Surface.antt) and
   [Source](src/Source.antt) compare the executable tokens of the original
   text with a rendering of every declaration. The rendering checks
-  precedence and associativity. Descriptions, units, currency metadata,
+  precedence and associativity. Descriptions, origins, written answers, units, currency metadata,
   free-text evidence reasons, comments and layout carry no decision value.
   A mismatched tree fails `Parses`.
 - [Typing](src/Typing.antt) recomputes expression types, nominal numeric
@@ -109,11 +133,12 @@ negative sign of `second`. The proof checks `supported` for `first` and
 
 `make preservation` first checks the bootstrap and demo artifacts with
 both kernels. In a temporary project it then checks additional examples
-and requires seven negative checks to fail. In each mutation the target
+and requires eight negative checks to fail. In each mutation the target
 itself must still pass AnTT. The failures cover a different input file,
 different assumptions, a missing preservation theorem, a reversed
-comparison, a different valid witness, an altered source tree and swapped
-answer signs. These regressions exercise the connection between the
+comparison, a different valid witness, an altered source tree, swapped
+answer signs and a tautology substituted for a generated obligation.
+These regressions exercise the connection between the
 compiler and the proof.
 
 ## Scope and trust
@@ -140,4 +165,8 @@ the toolchain interprets the referenced files and names faithfully.
 The general Rattle parser, evaluator and emitter have no whole-program
 `ensures` proof. Raw CLI output, JSON descriptions, terminal reports and
 the mapping from human requirements to formal declarations still require
-separate review.
+separate review. `Review.Matches` checks each requested proposition.
+Inventory completeness, dependency analysis, job selection and reporting
+remain in the trusted workflow. The `review_ready` theorem in the language
+definition relates the supplied counts to readiness. It cannot establish
+that all human requirements were supplied or that a status is authentic.

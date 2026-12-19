@@ -60,6 +60,7 @@ pub struct Predicate {
     pub parameters: Vec<Binding>,
     pub description: String,
     pub expression: String,
+    pub calls: Vec<String>,
     body: usize,
 }
 
@@ -217,7 +218,17 @@ impl Program<'_> {
                 }
                 let description = node.description()?;
                 let formula = node.child("expression")?;
+                let start = self.terms.len();
                 let body = self.expression(formula, Scope { bindings: &parameters, witness: None })?;
+                let mut calls = Vec::new();
+                for term in &self.terms[start..] {
+                    if let Operation::Call(index, _) = &term.operation {
+                        let callee = &self.predicates[*index].name;
+                        if !calls.contains(callee) {
+                            calls.push(callee.clone());
+                        }
+                    }
+                }
                 let expression = formula.text.to_string();
                 self.check_type("Bool", &self.terms[body].ty)?;
                 let mut signature = String::new();
@@ -229,7 +240,7 @@ impl Program<'_> {
                 self.module.push_str(&format!(
                     "\nabbrev pub {name} : {signature}Bool\n{name}{names} = {}\n", self.terms[body].code
                 ));
-                self.predicates.push(Predicate { name, parameters, body, expression, description });
+                self.predicates.push(Predicate { name, parameters, body, expression, description, calls });
             }
             "theorem" => self.theorem(name, node)?,
             _ => return Err(format!("unknown declaration '{kind}'")),

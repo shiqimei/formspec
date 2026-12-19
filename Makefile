@@ -2,41 +2,9 @@ CASE ?= --case ledger demos/cancellation/requirements.spec
 SPEC ?= demos/delivery/requirements.spec
 DEFINITION ?= src/formspec.spec
 
-.PHONY: demo bootstrap formspec describe verify prove preservation
+.PHONY: demo bootstrap formspec describe verify prove preservation check review
 
-define input_binding
-bind_input() { \
-	directory=$$1; library=$$2; unit=$$3; operation=$$4; shift 4; \
-	case "$$operation" in \
-		--emit-contract) general=true; booleans=true;; \
-		--emit-antt) general=false; booleans='true, false';; \
-		*) exit 1;; \
-	esac; \
-	printf 'pub mod %s\npub mod %sProof\npub mod %sInput\n' "$$unit" "$$unit" "$$unit" >> "$$directory/Lib.antt"; \
-	{ \
-		printf 'use %s.%sProof as Proof\n' "$$library" "$$unit"; \
-		printf 'use Preservation.Source as Source\nuse Preservation.Evidence as Evidence\nuse Preservation.Compiler as Compiler\n'; \
-		printf 'from std.Bool use %s\nfrom std.Path use refl, ◌≡◌\n\n' "$$booleans"; \
-		printf 'pub certificate : (Source.originals Proof.source Source.no_files ≡ '; \
-		closing=; selection=; choices=; end_choices=; \
-		while test "$$#" -gt 0; do \
-			case "$$1" in \
-				--case) shift; selection=$$1;; \
-				--assume) shift; choices="$$choices(Evidence.key \"$$1\" "; end_choices=")$$end_choices";; \
-				--language) shift;; \
-				*) printf '(Source.document "'; \
-				   LC_ALL=C sed -z 's/\\/\\\\/g;s/"/\\"/g;s/\n/\\n/g;s/\r/\\r/g;s/\t/\\t/g' "$$1"; \
-				   printf '" '; closing=")$$closing";; \
-			esac; shift; \
-		done; \
-		printf 'Source.no_files%s) ×\n    (Proof.chosen ≡ "%s") ×\n' "$$closing" "$$selection"; \
-		printf '    (Proof.assumptions ≡ %sEvidence.none%s) ×\n' "$$choices" "$$end_choices"; \
-		printf '    (Compiler.requested Proof.source %s Proof.chosen Proof.artifact ≡ true) ×\n' "$$general"; \
-		printf '    Compiler.Preserves Proof.source Proof.chosen Proof.assumptions Proof.artifact\n'; \
-		printf 'certificate = (refl, refl, refl, refl, Proof.preservation)\n'; \
-	} > "$$directory/$${unit}Input.antt"; \
-}
-endef
+input_binding = . "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))checks/bind.sh"
 
 define check_project
 	@set -eu; cache=$$(mktemp -d); trap 'rm -rf "$$cache"' EXIT; \
@@ -55,16 +23,18 @@ demo: bootstrap
 	: > demos/build/Lib.antt; \
 	: > demos/build/rattle.txt; \
 	: > demos/build/assumptions.txt; \
-	for name in Cancellation Delivery Release; do \
+	for name in Cancellation Delivery Refund Release; do \
 		suite=$$(printf '%s' "$$name" | tr '[:upper:]' '[:lower:]'); \
-		bazel-bin/formspec --preservation Demos --emit-contract "demos/build/$$name.antt" "demos/$$suite/requirements.spec"; \
+		files=$$(demo_sources "demos/$$suite"); \
+		bazel-bin/formspec --preservation Demos --emit-contract "demos/build/$$name.antt" $$files; \
 		cmp "demos/build/$$name.antt" "bazel-bin/demos/specs/$$name.antt"; \
-		bind_input demos/build Demos "$$name" --emit-contract "demos/$$suite/requirements.spec"; \
+		bind_input demos/build Demos "$$name" --emit-contract $$files; \
 	done; \
 	for file in demos/*/requirements.spec; do \
 		suite=$${file%/*}; suite=$${suite#demos/}; \
-		bazel-bin/formspec --describe "$$file" > "demos/build/$$suite.json"; \
-		bazel-bin/formspec --list-cases "$$file" > "demos/build/$$suite.cases"; \
+		files=$$(demo_sources "demos/$$suite"); \
+		bazel-bin/formspec --describe $$files > "demos/build/$$suite.json"; \
+		bazel-bin/formspec --list-cases $$files > "demos/build/$$suite.cases"; \
 		test -s "demos/build/$$suite.cases"; \
 		while read -r row assumption arguments; do \
 			module=$${suite}_$$row; set --; \
@@ -72,8 +42,8 @@ demo: bootstrap
 				module=$${module}_assuming_$$assumption; set -- --assume "$$assumption"; \
 			fi; \
 			bazel-bin/formspec --preservation Demos --case "$$row" "$$@" --emit-antt "demos/build/$$module.antt" \
-				"$$file" > "demos/build/$$module.txt"; \
-			bind_input demos/build Demos "$$module" --emit-antt --case "$$row" "$$@" "$$file"; \
+				$$files > "demos/build/$$module.txt"; \
+			bind_input demos/build Demos "$$module" --emit-antt --case "$$row" "$$@" $$files; \
 			read -r question status < "demos/build/$$module.txt"; \
 			if test "$$assumption" = "-"; then \
 				result=$$(bazel-bin/demos/decisions "$$suite" $$arguments); \
@@ -88,6 +58,8 @@ demo: bootstrap
 	@diff -u demos/build/formspec.txt demos/build/rattle.txt
 	@echo "FormSpec and Rattle agree on every case"
 	@cat demos/build/rattle.txt demos/build/assumptions.txt
+	@bazel-bin/formspec check --json --baseline demos/refund/baseline.spec demos/refund/requirements.spec demos/refund/challenge.spec > demos/build/refund.check.json
+	@echo "Checked the refund baseline and decision. See demos/build/refund.check.json"
 
 formspec:
 	@bazel build //:formspec >&2
@@ -118,8 +90,13 @@ bootstrap: formspec
 		echo "formspec/$$name $$(cat "bootstrap/build/$$name.txt")"; \
 	done < "$$work/formspec.cases"; \
 	for file in demos/*/*.spec; do \
-		$$cli "$$file" > "$$work/expected.txt"; \
-		$$cli --language "$$work/stage2.spec" "$$file" > "$$work/actual.txt"; \
+		case "$$file" in \
+			*/requirements.spec) files=$$(demo_sources "$${file%/*}");; \
+			*/challenge.spec) continue;; \
+			*) files=$$file;; \
+		esac; \
+		$$cli $$files > "$$work/expected.txt"; \
+		$$cli --language "$$work/stage2.spec" $$files > "$$work/actual.txt"; \
 		cmp "$$work/expected.txt" "$$work/actual.txt"; \
 	done; \
 	cp "$$work/stage1.spec" "$$work/stage2.spec" build/
@@ -127,6 +104,12 @@ bootstrap: formspec
 
 describe: formspec
 	@bazel-bin/formspec --describe $(SPEC)
+
+check: formspec
+	@bazel-bin/formspec check $(SPEC)
+
+review: formspec
+	@bash checks/review.sh
 
 prove verify: formspec
 	@mkdir -p build checks/build
@@ -182,4 +165,8 @@ preservation: demo
 	reject_mutation 'an altered source tree' 'parsed'; \
 	check_translation --emit-contract demos/release/requirements.spec; \
 	sed 's/derive_pos_may_deploy inputs, derive_neg_may_deploy inputs/derive_neg_may_deploy inputs, derive_pos_may_deploy inputs/' "$$work/original.antt" > "$$target"; \
-	reject_mutation 'swapped answer signs' 'derive_may_deploy'
+	reject_mutation 'swapped answer signs' 'derive_may_deploy'; \
+	printf 'theorem formspec_soundness_Refund { forall request: Request, approve(request) -> approve(request) }\n' > "$$work/wrong.spec"; \
+	check_translation --emit-contract demos/refund/baseline.spec demos/refund/requirements.spec "$$work/wrong.spec"; \
+	bind_obligation "$$work/build" Checks Target soundness Refund; \
+	reject_mutation 'a tautology substituted for soundness' 'obligation' "$$work/build/TargetLink.antt"

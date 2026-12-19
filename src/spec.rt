@@ -1,5 +1,6 @@
 use crate::grammar::Grammar;
 use crate::knowledge::{Clause, Knowledge, Literal};
+use crate::review::Review;
 use crate::syntax::Node;
 use crate::typed::{Instance, Program};
 use std::collections::BTreeMap;
@@ -18,6 +19,7 @@ pub struct Meaning {
 #[derive(Default)]
 pub struct Case {
     pub name: String,
+    pub location: String,
     pub description: String,
     pub facts: Vec<Clause>,
     pub given: Option<String>,
@@ -117,6 +119,7 @@ pub struct Specification<'a> {
     pub policy: Knowledge,
     pub program: Program<'a>,
     pub cases: Vec<Case>,
+    pub review: Review,
 }
 
 impl<'a> Specification<'a> {
@@ -161,7 +164,7 @@ impl<'a> Specification<'a> {
         let mut spec = Self::default();
         spec.program.judgments = judgments;
         let mut scenarios = Vec::new();
-        for (path, root) in documents {
+        for (index, (path, root)) in documents.iter().enumerate() {
             let body = root.find("wrapped").unwrap_or(root);
             if body.kind == "wrapped" {
                 spec.headers.push(Header { name: body.name()?, description: body.description()? });
@@ -176,8 +179,13 @@ impl<'a> Specification<'a> {
                 let location = format!("{path}:{line}");
                 if node.kind == "scenario" {
                     scenarios.push((location, node));
+                } else if matches!(node.kind, "intent" | "assumption" | "inquiry" | "implementation") {
+                    spec.review.declare(node, &location, index).map_err(|error| format!("{location}: {error}"))?;
                 } else {
                     spec.declare(node).map_err(|error| format!("{location}: {error}"))?;
+                    if matches!(node.kind, "predicate" | "theorem") {
+                        spec.review.definitions.insert(node.name()?, (index, location));
+                    }
                 }
             }
         }
@@ -206,11 +214,16 @@ impl<'a> Specification<'a> {
             if spec.cases.iter().any(|other| other.name == name) {
                 return Err(format!("{location}: duplicate case '{name}'"));
             }
-            let case = Case::parse(node, &mut spec.program, &spec.policy)
+            let mut case = Case::parse(node, &mut spec.program, &spec.policy)
                 .map_err(|error| format!("{location}: case '{name}': {error}"))?;
+            case.location = location;
             spec.cases.push(case);
         }
         Ok(spec)
+    }
+
+    pub fn exploring(&self, multiple: bool) -> bool {
+        multiple && self.policy.clauses.iter().any(|clause| !clause.suggested && clause.premises.is_empty())
     }
 
     pub fn list(&self) -> Result<(), String> {

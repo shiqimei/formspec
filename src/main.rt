@@ -2,11 +2,13 @@
 
 mod bootstrap;
 mod certificate;
+mod check;
 mod contract;
 mod describe;
 mod grammar;
 mod kernel;
 mod knowledge;
+mod review;
 mod seed;
 mod spec;
 mod syntax;
@@ -18,13 +20,14 @@ use knowledge::{Evaluation, Evidence};
 use spec::{Case, Specification};
 
 const USAGE: &str = "Usage: formspec [--case NAME] [--emit-antt PATH] [--assume ID]... FILE.spec...
+       formspec check [--json] [--baseline FILE.spec] FILE.spec...
        formspec --describe FILE.spec...       Print a JSON description of the specification
        formspec --list-cases FILE.spec
        formspec --emit-contract PATH FILE.spec...
        formspec --preservation LIBRARY --emit-contract NAME.antt FILE.spec...
        formspec --preservation LIBRARY --emit-antt NAME.antt [--case NAME] FILE.spec...
        formspec --bootstrap FILE.spec         Check and regenerate a language definition
-       formspec --language FILE.spec ...      Use a generated language for any operation";
+       formspec --language FILE.spec ...      Use a generated language for compilation or evaluation";
 
 fn report(evaluation: &Evaluation<'_>) {
     for name in evaluation.queries {
@@ -145,7 +148,13 @@ fn run() -> Result<(), String> {
                 }
                 selected = Some(args.next().ok_or("--case needs a name")?);
             }
-            "--assume" => assumptions.push(args.next().ok_or("--assume needs a suggestion id")?),
+            "--assume" => {
+                let id = args.next().ok_or("--assume needs a suggestion id")?;
+                if assumptions.contains(&id) {
+                    return Err(format!("duplicate assumption '{id}'"));
+                }
+                assumptions.push(id);
+            }
             "--help" => {
                 if output.is_some() || !inputs.is_empty() || !assumptions.is_empty() || selected.is_some()
                     || list || describe || bootstrap || preservation.is_some() || language_path.is_some() || args.next().is_some() {
@@ -191,7 +200,7 @@ fn run() -> Result<(), String> {
         documents.push((path.as_str(), language.grammar.parse(path, text)?));
     }
     let spec = Specification::compile(&documents, Some(&language.program))?;
-    let extra_evidence = !standalone && spec.policy.clauses.iter().any(|clause| clause.premises.is_empty());
+    let extra_evidence = spec.exploring(!standalone);
     let validation = if let Some(library) = preservation {
         Some(validation::Validation::new(
             &library, output.as_ref().unwrap(), language_path.as_deref(), &sources, &documents,
@@ -261,6 +270,11 @@ fn run() -> Result<(), String> {
 }
 
 fn main() -> u8 {
+    if let Some(mode) = std::env::args().nth(1) {
+        if mode == "--check-plan" || mode == "--check-report" {
+            return check::run(mode == "--check-plan");
+        }
+    }
     match run() {
         Ok(()) => 0,
         Err(error) => {

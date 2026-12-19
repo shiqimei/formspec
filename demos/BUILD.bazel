@@ -1,20 +1,18 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 
 POLICIES = {
-    "Cancellation": "cancellation/requirements.spec",
-    "Delivery": "delivery/requirements.spec",
-    "Release": "release/requirements.spec",
+    "Cancellation": ["cancellation/requirements.spec"],
+    "Delivery": ["delivery/requirements.spec"],
+    "Refund": ["refund/baseline.spec", "refund/requirements.spec", "refund/challenge.spec"],
+    "Release": ["release/requirements.spec"],
 }
 
 [
     genrule(
         name = "compile_" + name,
-        srcs = [
-            "//:formspec",
-            policy,
-        ],
+        srcs = ["//:formspec_core"] + policy,
         outs = ["specs/" + name + ".antt"],
-        cmd = "$(location //:formspec) --emit-contract $@ $(location " + policy + ")",
+        cmd = "$(location //:formspec_core) --emit-contract $@ " + " ".join(["$(location " + source + ")" for source in policy]),
     )
     for name, policy in POLICIES.items()
 ]

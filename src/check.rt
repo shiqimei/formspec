@@ -1,0 +1,284 @@
+use crate::bootstrap;
+use crate::describe::{array, object, quote, scenario_fields};
+use crate::knowledge::Evidence;
+use crate::review::{Audit, Gap, Obligation};
+use crate::spec::{Case, Specification};
+use std::fs::{read_to_string, write};
+
+const USAGE: &str = "Usage: formspec check [--json] [--baseline FILE.spec] FILE.spec...";
+const OUTSIDE: [&str; 4] = [
+    "Whether the baseline captures all human intent",
+    "Truth of assumptions, input provenance and unit conversions",
+    "Whether every referenced rule changes a decision",
+    "Implementation bindings, service callers and deployment",
+];
+
+struct Example<'a> {
+    case: &'a Case,
+    query: String,
+    assumption: String,
+    expected: String,
+    actual: String,
+    result: &'static str,
+}
+
+struct Verdict {
+    status: &'static str,
+    diagnostic: String,
+}
+
+impl Verdict {
+    fn blocked(message: &str) -> Self {
+        Self { status: "blocked", diagnostic: message.to_string() }
+    }
+
+    fn read(work: &str, index: usize, theorem: &str) -> Self {
+        if read_to_string(format!("{work}/{index}.result")).is_ok_and(|result| result == "proved\n") {
+            return Self { status: "proved", diagnostic: String::new() };
+        }
+        let log = read_to_string(format!("{work}/{index}.log")).unwrap_or_default();
+        if log.is_empty() {
+            return Self::blocked("No proof result was returned.");
+        }
+        if log.contains("AnTT Core validation failed.") {
+            return Self::blocked("AnTT Core validation failed.");
+        }
+        let failure = format!("NoProofFound: in `{theorem}`");
+        if !theorem.is_empty() {
+            if let Some(start) = log.find(&failure) {
+                let diagnostic = log[start..].lines().take_while(|line| !line.starts_with("build/"))
+                    .take(6).collect::<Vec<_>>().join("\n");
+                return Self { status: "not_proved", diagnostic };
+            }
+        }
+        let reason = log.lines().find(|line| !line.contains("declaration(s) admitted") && !line.is_empty())
+            .unwrap_or("Proof validation failed.");
+        Self::blocked(reason)
+    }
+
+    fn display(&self, name: &str) {
+        println!("{}  {name}", self.status);
+        if !self.diagnostic.is_empty() {
+            println!("  {}", self.diagnostic);
+        }
+    }
+}
+
+fn examples<'a>(spec: &'a Specification<'_>, audit: &mut Audit, multiple: bool) -> Result<Vec<Example<'a>>, String> {
+    let mut results = Vec::new();
+    if spec.cases.is_empty() {
+        return Ok(results);
+    }
+    let query = spec.policy.queries.first().ok_or("missing case question")?;
+    let evidence = Evidence::compile(spec.program.judgments.ok_or("missing language definition")?)?;
+    let ambiguous = spec.policy.queries.len() > 1;
+    let exploring = spec.exploring(multiple);
+    if ambiguous {
+        audit.gap("ambiguous_query", "", "", "Case expectations need exactly one distinct ask question.");
+    }
+    if exploring {
+        audit.gap("suspended_expectations", "", "", "Move top-level facts into cases before checking multiple files.");
+    }
+    for case in &spec.cases {
+        for clause in &case.facts {
+            if clause.suggested && !case.expectations.iter().any(|(id, _)| id == &clause.id) {
+                audit.gap("untested_suggestion", &clause.id, &case.location, "Add an expectation assuming this suggestion.");
+            }
+        }
+        for (id, expected) in &case.expectations {
+            let actual = if let Some(instance) = &case.instance {
+                if instance.answer { "supported" } else { "opposed" }
+            } else {
+                let selected = if id.is_empty() { Vec::new() } else { vec![id.clone()] };
+                let world = case.knowledge(&spec.policy)?;
+                world.evaluate(&selected, &evidence)?.status(query)
+            };
+            let result = if ambiguous || exploring { "blocked" } else if actual == expected { "passed" } else { "failed" };
+            results.push(Example {
+                case, query: query.clone(), assumption: id.clone(), expected: expected.clone(), actual: actual.to_string(), result,
+            });
+        }
+    }
+    Ok(results)
+}
+
+fn plan(work: &str, audit: &Audit, cases: &[Example<'_>]) -> Result<(), String> {
+    let mut manifest = "0 contract - -\n".to_string();
+    for (position, claim) in audit.obligations.iter().enumerate() {
+        if !claim.blocked {
+            let index = position + 1;
+            write(format!("{work}/claim{index}.spec"), claim.source()).map_err(|error| error.to_string())?;
+            manifest.push_str(&format!("{index} generated {} {}\n", claim.kind, claim.intent));
+        }
+    }
+    for (position, example) in cases.iter().enumerate() {
+        if example.result == "passed" {
+            let index = position + 1 + audit.obligations.len();
+            let assumption = if example.assumption.is_empty() { "-" } else { &example.assumption };
+            manifest.push_str(&format!("{index} case {} {assumption}\n", example.case.name));
+        }
+    }
+    write(format!("{work}/manifest"), manifest).map_err(|error| error.to_string())
+}
+
+fn report(
+    work: &str, spec: &Specification<'_>, mut audit: Audit, cases: &[Example<'_>],
+    baseline: &str, files: &[String], json: bool,
+) -> Result<bool, String> {
+    let contract = Verdict::read(work, 0, "");
+    let mut outstanding = (contract.status != "proved") as usize;
+    let mut claims = Vec::new();
+    let mut assertions = Vec::new();
+    if !json {
+        spec.review.display();
+        contract.display("source contract and translation");
+        for gap in &audit.gaps {
+            println!("gap  {} {} {}  {}", gap.code, gap.id, gap.location, gap.message);
+        }
+    }
+    let generated = audit.obligations.len();
+    for theorem in &spec.program.theorems {
+        audit.obligations.push(Obligation {
+            name: theorem.name.clone(), intent: String::new(), kind: "declared".to_string(),
+            location: spec.review.location(&theorem.name).to_string(), statement: theorem.statement.clone(),
+            witnesses: theorem.witnesses.clone(), premises: Vec::new(), blocked: false,
+        });
+    }
+    for (position, claim) in audit.obligations.iter().enumerate() {
+        let index = if position < generated { position + 1 } else { 0 };
+        let verdict = if claim.blocked {
+            Verdict::blocked("Missing or extra witnesses.")
+        } else {
+            Verdict::read(work, index, &claim.name)
+        };
+        outstanding += (verdict.status != "proved") as usize;
+        if !json {
+            verdict.display(&format!("{}  {}  {}", claim.name, claim.location, claim.statement));
+        }
+        claims.push(claim.describe(verdict.status, &verdict.diagnostic));
+    }
+    for (position, example) in cases.iter().enumerate() {
+        let verdict = if example.result == "passed" {
+            Verdict::read(work, position + 1 + generated, "")
+        } else {
+            Verdict::blocked("The expectation must pass before certification.")
+        };
+        outstanding += (verdict.status != "proved") as usize;
+        if json {
+            let mut fields = scenario_fields(example.case);
+            fields.extend([
+                ("query", quote(&example.query)), ("assuming", quote(&example.assumption)),
+                ("expected", quote(&example.expected)), ("actual", quote(&example.actual)), ("result", quote(example.result)),
+                ("proof", quote(verdict.status)), ("diagnostic", quote(&verdict.diagnostic)),
+            ]);
+            assertions.push(object(&fields));
+        } else {
+            let mut label = example.case.name.clone();
+            if !example.assumption.is_empty() {
+                label.push_str(&format!(" assuming {}", example.assumption));
+            }
+            verdict.display(&format!("case {label}  {}  {} expected {}, got {}  {}",
+                example.case.location, example.query, example.expected, example.actual, example.result));
+        }
+    }
+    let ready = spec.program.judgments.ok_or("missing language definition")?.judge("review_ready", &[
+        (!baseline.is_empty()) as u64, spec.review.decisions() as u64, audit.gaps.len() as u64, outstanding as u64,
+    ])?;
+    let ok = audit.gaps.is_empty() && outstanding == 0 && (!spec.review.active() || ready);
+    if json {
+        let mut fields = spec.model_fields();
+        fields.extend([
+            ("ok", ok.to_string()), ("ready", ready.to_string()), ("baseline", quote(baseline)),
+            ("files", array(files.iter().map(|path| quote(path)).collect())),
+            ("entries", audit.entries(&spec.review)), ("implementations", audit.links(&spec.review)),
+            ("gaps", array(audit.gaps.iter().map(Gap::describe).collect())),
+            ("contract", object(&[("status", quote(contract.status)), ("diagnostic", quote(&contract.diagnostic))])),
+            ("obligations", array(claims)), ("cases", array(assertions)),
+            ("outstanding", outstanding.to_string()),
+            ("outside_proof", array(OUTSIDE.iter().map(|topic| quote(topic)).collect())),
+        ]);
+        println!("{}", object(&fields));
+    } else {
+        println!("{} gaps, {outstanding} outstanding checks, ok={ok}, ready={ready}", audit.gaps.len());
+        for topic in OUTSIDE {
+            println!("outside proof  {topic}");
+        }
+    }
+    Ok(ok)
+}
+
+fn execute(planning: bool, arguments: &[String], json: bool) -> Result<bool, String> {
+    let work = arguments.first().ok_or(USAGE)?;
+    let mut args = arguments.iter().skip(1);
+    let mut files = Vec::new();
+    let mut baseline = String::new();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--json" => {}
+            "--baseline" if baseline.is_empty() => baseline = args.next().ok_or(USAGE)?.clone(),
+            flag if flag.starts_with('-') => return Err(format!("unexpected '{flag}'\n{USAGE}")),
+            _ => files.push(arg.clone()),
+        }
+    }
+    if !baseline.is_empty() {
+        files.insert(0, baseline.clone());
+    }
+    if files.is_empty() {
+        return Err(USAGE.to_string());
+    }
+    let mut sources = Vec::new();
+    for (index, path) in files.iter().enumerate() {
+        if !path.ends_with(".spec") {
+            return Err(format!("expected a .spec file, got '{path}'"));
+        }
+        let snapshot = format!("{work}/input{index}.spec");
+        let text = read_to_string(if planning { path } else { &snapshot }).map_err(|error| format!("{path}: {error}"))?;
+        if planning {
+            write(&snapshot, &text).map_err(|error| error.to_string())?;
+        }
+        sources.push(text);
+    }
+    let language = bootstrap::load("formspec.spec", include_str!("formspec.spec"))?;
+    let mut documents = Vec::new();
+    for (path, text) in files.iter().zip(&sources) {
+        documents.push((path.as_str(), language.grammar.parse(path, text)?));
+    }
+    let spec = Specification::compile(&documents, Some(&language.program))?;
+    let mut audit = spec.review.inspect(&spec, !baseline.is_empty());
+    if spec.review.active() && baseline.is_empty() {
+        audit.gap("missing_baseline", "", "", "Use --baseline to identify the independently reviewed file.");
+    }
+    if spec.review.active() && spec.review.decisions() == 0 {
+        audit.gap("no_implementation", "", "", "Link at least one reviewed intent to a decision.");
+    }
+    let cases = examples(&spec, &mut audit, files.len() > 1)?;
+    if cases.is_empty() && audit.obligations.is_empty() && spec.program.theorems.is_empty() {
+        audit.gap("no_assertions", "", "", "Add a case, theorem or reviewed decision.");
+    }
+    if planning {
+        plan(work, &audit, &cases)?;
+        return Ok(true);
+    }
+    report(work, &spec, audit, &cases, &baseline, &files, json)
+}
+
+pub fn run(planning: bool) -> u8 {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    let json = args.iter().any(|arg| arg == "--json");
+    match execute(planning, &args, json) {
+        Ok(true) => 0,
+        Ok(false) => 1,
+        Err(error) => {
+            if json {
+                println!("{}", object(&[
+                    ("ok", "false".to_string()), ("ready", "false".to_string()), ("error", quote(&error)),
+                    ("contract", object(&[("status", quote("blocked"))])),
+                    ("gaps", array(Vec::new())), ("obligations", array(Vec::new())), ("cases", array(Vec::new())),
+                ]));
+            } else {
+                eprintln!("formspec: {error}");
+            }
+            2
+        }
+    }
+}

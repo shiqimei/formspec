@@ -1,0 +1,355 @@
+use crate::describe::{array, object, quote};
+use crate::spec::Specification;
+use crate::syntax::Node;
+use crate::typed::{Predicate, Program};
+use std::collections::{BTreeMap, BTreeSet};
+
+struct Entry {
+    id: String,
+    kind: String,
+    location: String,
+    file: usize,
+    description: String,
+    origin: String,
+    status: String,
+    answer: String,
+    formal: String,
+    premises: Vec<String>,
+    witnesses: Vec<String>,
+}
+
+struct Link {
+    id: String,
+    decision: String,
+    location: String,
+    file: usize,
+}
+
+#[derive(Default)]
+pub struct Review {
+    entries: Vec<Entry>,
+    links: Vec<Link>,
+    pub definitions: BTreeMap<String, (usize, String)>,
+}
+
+pub struct Gap {
+    pub code: String,
+    pub id: String,
+    pub location: String,
+    pub message: String,
+}
+
+pub struct Obligation {
+    pub kind: String,
+    pub name: String,
+    pub intent: String,
+    pub location: String,
+    pub statement: String,
+    pub witnesses: Vec<String>,
+    pub premises: Vec<String>,
+    pub blocked: bool,
+}
+
+#[derive(Default)]
+pub struct Audit {
+    pub gaps: Vec<Gap>,
+    pub obligations: Vec<Obligation>,
+    coverage: BTreeMap<String, Vec<String>>,
+}
+
+fn names(values: &[String]) -> String {
+    array(values.iter().map(|value| quote(value)).collect())
+}
+
+fn dependencies(program: &Program<'_>, root: &str) -> BTreeSet<String> {
+    let mut used = BTreeSet::new();
+    used.insert(root.to_string());
+    for predicate in program.predicates.iter().rev() {
+        if used.contains(&predicate.name) {
+            for callee in &predicate.calls {
+                used.insert(callee.clone());
+            }
+        }
+    }
+    used
+}
+
+impl Review {
+    pub fn location(&self, name: &str) -> &str {
+        self.definitions.get(name).map(|(_, path)| path.as_str()).unwrap_or("")
+    }
+
+    pub fn active(&self) -> bool {
+        !self.entries.is_empty() || !self.links.is_empty()
+    }
+
+    pub fn decisions(&self) -> usize {
+        self.links.len()
+    }
+
+    pub fn display(&self) {
+        for entry in &self.entries {
+            let mut detail = entry.description.clone();
+            if !entry.formal.is_empty() {
+                detail.push_str(&format!("  [{}]", entry.formal));
+            }
+            if !entry.premises.is_empty() {
+                detail.push_str(&format!("  requires {}", entry.premises.join(", ")));
+            }
+            if !entry.answer.is_empty() {
+                detail.push_str(&format!("  {}", entry.answer));
+            }
+            println!("{} {}  {}  {detail}", entry.kind, entry.id, entry.status);
+        }
+        for link in &self.links {
+            println!("implements {} by {}", link.id, link.decision);
+        }
+    }
+
+    pub fn declare(&mut self, node: &Node<'_>, location: &str, file: usize) -> Result<(), String> {
+        let id = node.name()?;
+        if node.kind == "implementation" {
+            let decision = node.part(3)?.text.to_string();
+            if self.links.iter().any(|link| link.id == id || link.decision == decision) {
+                return Err(format!("duplicate implementation for '{id}' or '{decision}'"));
+            }
+            self.links.push(Link { id, decision, file, location: location.to_string() });
+            return Ok(());
+        }
+        if self.entries.iter().any(|entry| entry.id == id) {
+            return Err(format!("duplicate review ID '{id}'"));
+        }
+        let mut premises = Vec::new();
+        for dependency in node.all("dependency") {
+            let name = dependency.name()?;
+            if premises.contains(&name) {
+                return Err(format!("duplicate dependency '{name}'"));
+            }
+            premises.push(name);
+        }
+        let mut witnesses = Vec::new();
+        for witness in node.all("witness") {
+            witnesses.push(witness.child("expression")?.text.to_string());
+        }
+        let mut answer = String::new();
+        let status = if let Some(resolution) = node.find("resolution") {
+            if resolution.find("quoted").is_some() {
+                answer = resolution.string()?;
+            }
+            resolution.part(0)?.text
+        } else {
+            node.child("review_state")?.text
+        };
+        self.entries.push(Entry {
+            id, file, premises, witnesses, answer,
+            location: location.to_string(),
+            kind: if node.kind == "inquiry" { "question" } else { node.kind }.to_string(),
+            description: node.description()?,
+            origin: node.find("origin").map(Node::string).transpose()?.unwrap_or_default(),
+            status: status.to_string(),
+            formal: node.find("formal").map(Node::name).transpose()?.unwrap_or_default(),
+        });
+        Ok(())
+    }
+
+    fn premises(&self, used: &BTreeSet<String>) -> Vec<String> {
+        let mut result = Vec::new();
+        for item in &self.entries {
+            if used.contains(&item.formal) {
+                for name in &item.premises {
+                    if !result.contains(name) {
+                        result.push(name.clone());
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    pub fn inspect(&self, spec: &Specification<'_>, baseline: bool) -> Audit {
+        let mut audit = Audit::default();
+        let program = &spec.program;
+        if baseline && !self.entries.iter().any(|entry| entry.kind == "intent" && entry.file == 0) {
+            audit.gap("empty_baseline", "", "", "The baseline must contain at least one intent.");
+        }
+        for entry in &self.entries {
+            let id = &entry.id;
+            let location = &entry.location;
+            match (entry.kind.as_str(), entry.status.as_str()) {
+                ("question", "open") => audit.gap("open_question", id, location, &entry.description),
+                ("assumption", "proposed") => audit.gap("unconfirmed_assumption", id, location, &entry.description),
+                ("intent", "proposed") => audit.gap("unconfirmed_intent", id, location, &entry.description),
+                _ => {}
+            }
+            if baseline && entry.file != 0 {
+                audit.gap("unreviewed_entry", id, location, "Keep review entries in the independent baseline.");
+            }
+            if entry.kind != "intent" {
+                continue;
+            }
+            for name in &entry.premises {
+                if !self.entries.iter().any(|other| other.kind == "assumption" && other.id == *name) {
+                    audit.gap("unknown_assumption", id, location, &format!("Missing assumption '{name}'."));
+                }
+            }
+            let Some(reference) = program.predicates.iter().find(|item| item.name == entry.formal) else {
+                let message = if entry.formal.is_empty() {
+                    "Choose a formal predicate.".to_string()
+                } else {
+                    format!("Missing predicate '{}'.", entry.formal)
+                };
+                audit.gap("missing_formalization", id, location, &message);
+                continue;
+            };
+            if baseline && self.definitions[&entry.formal].0 != 0 {
+                audit.gap("unreviewed_reference", id, location, "Define the reference predicate in the baseline.");
+            }
+            let blocked = reference.parameters.len() != entry.witnesses.len();
+            if blocked {
+                audit.gap("witness_count", id, location, "Supply one witness per reference parameter.");
+            }
+            let used = dependencies(program, &entry.formal);
+            audit.obligations.push(Obligation::new("reachability", entry, reference, "", self.premises(&used), blocked));
+        }
+        for link in &self.links {
+            let id = &link.id;
+            let location = &link.location;
+            let Some(entry) = self.entries.iter().find(|entry| entry.kind == "intent" && entry.id == *id) else {
+                audit.gap("unknown_intent", id, location, "The implementation needs a declared intent.");
+                continue;
+            };
+            let Some(reference) = program.predicates.iter().find(|item| item.name == entry.formal) else {
+                continue;
+            };
+            let Some(decision) = program.predicates.iter().find(|item| item.name == link.decision) else {
+                audit.gap("missing_implementation", id, location, &format!("Missing predicate '{}'.", link.decision));
+                continue;
+            };
+            let used = dependencies(program, &entry.formal);
+            if used.contains(&decision.name) || dependencies(program, &decision.name).contains(&entry.formal) {
+                audit.gap("circular_comparison", id, location, "Keep reference and implementation independent.");
+                continue;
+            }
+            if baseline && (link.file == 0 || self.definitions[&decision.name].0 == 0) {
+                audit.gap("baseline_implementation", id, location, "Keep the implementation outside the baseline.");
+            }
+            if !reference.parameters.iter().map(|param| &param.ty).eq(decision.parameters.iter().map(|param| &param.ty)) {
+                audit.gap("signature_mismatch", id, location, "Parameter types must match the reference in order.");
+                continue;
+            }
+            for item in &self.entries {
+                if used.contains(&item.formal) {
+                    audit.coverage.entry(item.id.clone()).or_default().push(link.decision.clone());
+                }
+            }
+            for kind in ["soundness", "completeness"] {
+                let mut obligation = Obligation::new(kind, entry, reference, &decision.name, self.premises(&used), false);
+                obligation.location = location.clone();
+                audit.obligations.push(obligation);
+            }
+        }
+        for entry in &self.entries {
+            if entry.kind == "intent" && !audit.coverage.contains_key(&entry.id) {
+                audit.gap("uncovered_intent", &entry.id, &entry.location, "No implemented reference uses this intent.");
+            }
+        }
+        if self.active() {
+            for name in &spec.policy.queries {
+                if !self.links.iter().any(|link| link.decision == *name) {
+                    audit.gap("unlinked_query", name, self.location(name), "The selected question needs an implementation link.");
+                }
+            }
+        }
+        audit
+    }
+}
+
+impl Obligation {
+    fn new(kind: &str, entry: &Entry, reference: &Predicate, decision: &str, premises: Vec<String>, blocked: bool) -> Self {
+        let existential = kind == "reachability";
+        let quantifier = if existential { "exists" } else { "forall" };
+        let mut statement = String::new();
+        let mut arguments = Vec::new();
+        for param in &reference.parameters {
+            statement.push_str(&format!("{quantifier} {}: {}, ", param.name, param.ty));
+            arguments.push(param.name.as_str());
+        }
+        let inputs = arguments.join(", ");
+        let target = format!("{}({inputs})", reference.name);
+        let body = match kind {
+            "soundness" => format!("{decision}({inputs}) -> {target}"),
+            "completeness" => format!("{target} -> {decision}({inputs})"),
+            _ => target,
+        };
+        statement.push_str(&body);
+        Self {
+            name: format!("formspec_{kind}_{}", entry.id), kind: kind.to_string(),
+            intent: entry.id.clone(), location: entry.location.clone(), statement, premises, blocked,
+            witnesses: if existential { entry.witnesses.clone() } else { Vec::new() },
+        }
+    }
+
+    pub fn source(&self) -> String {
+        let mut result = format!("theorem {} {{\n    {}\n", self.name, self.statement);
+        for witness in &self.witnesses {
+            result.push_str(&format!("    witness {witness}\n"));
+        }
+        result.push_str("}\n");
+        result
+    }
+
+    pub fn describe(&self, status: &str, diagnostic: &str) -> String {
+        object(&[
+            ("name", quote(&self.name)), ("kind", quote(&self.kind)), ("intent", quote(&self.intent)),
+            ("location", quote(&self.location)), ("statement", quote(&self.statement)),
+            ("witnesses", names(&self.witnesses)), ("requires", names(&self.premises)),
+            ("status", quote(status)), ("diagnostic", quote(diagnostic)),
+        ])
+    }
+}
+
+impl Gap {
+    pub fn describe(&self) -> String {
+        object(&[
+            ("code", quote(&self.code)), ("id", quote(&self.id)),
+            ("location", quote(&self.location)), ("message", quote(&self.message)),
+        ])
+    }
+}
+
+impl Audit {
+    pub fn gap(&mut self, code: &str, id: &str, location: &str, message: &str) {
+        self.gaps.push(Gap {
+            code: code.to_string(), id: id.to_string(), location: location.to_string(), message: message.to_string(),
+        });
+    }
+
+    pub fn entries(&self, review: &Review) -> String {
+        array(review.entries.iter().map(|entry| {
+            let covered = self.coverage.get(&entry.id).map(|items| items.as_slice()).unwrap_or(&[]);
+            object(&[
+                ("id", quote(&entry.id)), ("kind", quote(&entry.kind)), ("location", quote(&entry.location)),
+                ("description", quote(&entry.description)), ("origin", quote(&entry.origin)),
+                ("status", quote(&entry.status)), ("answer", quote(&entry.answer)),
+                ("formal", quote(&entry.formal)), ("requires", names(&entry.premises)),
+                ("witnesses", names(&entry.witnesses)), ("covered_by", names(covered)),
+            ])
+        }).collect())
+    }
+
+    pub fn links(&self, review: &Review) -> String {
+        array(review.links.iter().map(|link| object(&[
+            ("intent", quote(&link.id)), ("decision", quote(&link.decision)), ("location", quote(&link.location)),
+        ])).collect())
+    }
+
+    pub fn describe(&self, review: &Review) -> String {
+        object(&[
+            ("entries", self.entries(review)), ("implementations", self.links(review)),
+            ("gaps", array(self.gaps.iter().map(Gap::describe).collect())),
+            ("obligations", array(self.obligations.iter().map(|item| {
+                item.describe(if item.blocked { "blocked" } else { "unchecked" }, "")
+            }).collect())),
+        ])
+    }
+}

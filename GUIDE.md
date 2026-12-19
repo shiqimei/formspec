@@ -1,7 +1,7 @@
 # FormSpec language guide
 
 Each demo keeps its requirements, properties, examples and expected answers
-in `requirements.spec`. Choose **typed predicates** for decisions over known
+in `.spec` files. Choose **typed predicates** for decisions over known
 data or **signed evidence** for reports that can be missing or contradictory.
 The compiler currently accepts one of these two models per invocation.
 
@@ -22,11 +22,12 @@ make verify CASE='--case boundary demos/delivery/requirements.spec'
 | Operation | Result |
 | --- | --- |
 | `formspec FILE.spec` | Evaluates all default cases. With no cases it evaluates the active evidence or prints the typed AnTT module. |
+| `formspec check [--json] [--baseline FILE.spec] FILE.spec...` | Checks review coverage, cases, proof obligations and translation certificates with the built-in language. |
 | `--describe` | Validates declarations and prints a JSON description of the inputs, logic and scenarios. |
 | `--bootstrap FILE.spec` | Reads a language definition, checks that it reproduces itself and prints its normalized source. |
-| `--language FILE.spec` | Starts from the supplied definition for this invocation. Can be combined with any operation. |
+| `--language FILE.spec` | Starts compilation, evaluation or bootstrapping from the supplied definition. |
 | `--case NAME` | Evaluates one named case and checks the matching expectation. |
-| `--assume ID` | Activates a suggested fact or rule for this run. Repeat to combine suggestions. |
+| `--assume ID` | Activates a suggested fact or rule for this run. Combine distinct IDs for exploration. Duplicate IDs are rejected. |
 | `--emit-contract PATH` | Writes a general AnTT contract. Cases are validated and excluded from the contract. |
 | `--emit-antt PATH` | Writes a scenario certificate. Select one case if the file has cases. |
 | `--preservation LIBRARY` | With either emission option, writes a sibling `NameProof.antt` importing `LIBRARY.Name`. The target must be a named module such as `Target.antt`. |
@@ -36,9 +37,10 @@ make verify CASE='--case boundary demos/delivery/requirements.spec'
 | `make verify CASE='--case NAME FILE.spec'` | Checks one scenario, including its translation, and prints its report. |
 | `make bootstrap` | Regenerates the language twice, compares outputs and checks the language theorems and examples. |
 | `make demo` | Builds the Rattle programs, checks their contracts, runs the cases and rechecks the scenario certificates with both AnTT Core kernels. |
-| `make preservation` | Runs the checked bootstrap and demos, exercises nested records and cyclic evidence, and requires rejection of seven faulty translations. |
+| `make preservation` | Runs the checked bootstrap and demos, exercises nested records and cyclic evidence, and requires rejection of eight faulty translations. |
+| `make review` | Exercises the agent report, incorrect decisions, shared omissions, missing witnesses and failed proof tools. |
 
-The CLI exits with status 2 on malformed input, a type error or a failed
+Ordinary evaluation exits with status 2 on malformed input, a type error or a failed
 expectation. Generating an AnTT file alone leaves its proofs unchecked.
 `make prove` and `make verify` check a fresh project with AnTT and both
 Core kernels. They copy the accepted target to `build/Lib.antt`.
@@ -53,6 +55,129 @@ prefixes free for generated declarations. Use `#` for a comment through the
 end of a line. Whitespace separates tokens and declarations can span lines.
 Give each evidence clause its own line. Its source after `|` consumes the
 rest of that line, including any `#`, quotes or braces.
+
+## Checking intent
+
+Give the agent an independently reviewed baseline, then let it write a
+decision in a separate file. Here is the complete two-parameter example
+from [the review tests](checks/review/baseline.spec).
+
+```text
+spec CapacityReview {
+    type Weight = Nat { unit "gram" }
+    intent Capacity {
+        description "A package may weigh up to and including the limit."
+        status confirmed
+        formal within
+        witness 10
+        witness 10
+    }
+    predicate within(amount: Weight, limit: Weight) { amount <= limit }
+}
+```
+
+The [candidate](checks/review/decision.spec) may use different parameter
+names. Parameter order and nominal types must agree.
+
+```text
+spec CapacityDecision {
+    predicate accept(weight: Weight, maximum: Weight) { maximum >= weight }
+    implements Capacity by accept
+    theorem boundary { forall amount: Weight, accept(amount, amount) }
+}
+```
+
+```sh
+bazel-bin/formspec check --json --baseline checks/review/baseline.spec checks/review/decision.spec
+```
+
+The report includes `boundary` and three generated obligations.
+
+| Kind | Source proposition |
+| --- | --- |
+| `reachability` | `exists amount: Weight, exists limit: Weight, within(amount, limit)` using `10`, `10` |
+| `soundness` | `forall amount: Weight, forall limit: Weight, accept(amount, limit) -> within(amount, limit)` |
+| `completeness` | `forall amount: Weight, forall limit: Weight, within(amount, limit) -> accept(amount, limit)` |
+
+### Review entries
+
+Use the following declarations in the baseline. A description is required.
+An optional `origin "..."` follows it. IDs share a namespace across review
+entries. Multiple files compose in order, with `--baseline` loaded first.
+
+```text
+assumption Inspection {
+    description "Only a signed inspection sets the defect flag."
+    origin "Warehouse integration contract"
+    status proposed
+}
+question Authority {
+    description "Who can certify a defect?"
+    status open
+}
+```
+
+- An `intent` or `assumption` starts as `status proposed` until the reviewer
+  confirms it. Use `status confirmed` to record that decision. An open
+  question becomes `status resolved answer "..."`. A design question is
+  distinct from the `ask` predicate evaluated in cases.
+- Put `formal NAME` after the intent status. Follow it with zero or more
+  `requires ASSUMPTION_ID` entries, then one `witness EXPRESSION` for each
+  parameter in order. The generated existential uses the ordinary witness
+  scope rules. Drafts may omit a predicate or witnesses. `check` flags the gaps.
+- A reference predicate can combine other reviewed predicates. The checker
+  follows actual calls back from each `implements ID by NAME` link and
+  records `covered_by` for each intent. Each link pairs one reference with
+  one candidate. Direct or indirect calls between the pair are rejected.
+  A typed `ask`, when present, must select a linked decision.
+- Keep all review entries and reference definitions in the baseline. Place
+  links and candidate predicates outside it. Protect the baseline through
+  independent review or version control. FormSpec cannot authenticate who
+  confirmed a status or detect requirements absent from the whole inventory.
+- `requires` tracks environmental dependencies transitively. It contributes
+  no proof axiom. A confirmed inspection policy still needs a trustworthy
+  integration. `suggest` instead proposes evidence for an individual run.
+
+### Reading a check report
+
+`--describe` includes `review`, direct predicate calls and source locations.
+It marks obligations `unchecked` or `blocked`. To run the checks, use
+
+```sh
+bazel-bin/formspec check --json --baseline demos/refund/baseline.spec \
+    demos/refund/requirements.spec demos/refund/challenge.spec
+```
+
+Inspect `entries`, `implementations` and `predicates` for the mapping.
+Look at `gaps` for missing links, outstanding review decisions and skipped
+assertions. Each gap has a code, ID, message and a source location when
+applicable. `contract` covers the original source and its translation.
+`obligations` gives each exact proposition, witnesses, dependencies and
+diagnostic. `cases` separates evaluation (`result`) from certification
+(`proof`) for every default and single-suggestion expectation.
+
+| Status | Interpretation |
+| --- | --- |
+| `proved` | AnTT accepted the artifact, request and preservation proofs. Both Core kernels checked a fresh cache. Generated claims also match the independent AnTT reconstruction. |
+| `not_proved` | AnTT reported `NoProofFound` for this theorem. Check the diagnostic and witness. A failed search alone cannot establish falsity or unreachability. |
+| `blocked` | A prerequisite, assertion, compilation or checker failed. A failing source theorem can block other certificates that import the same module. |
+| `unchecked` | The description lists the obligation before a proof run. |
+
+Strict checking blocks ambiguous case questions, explorations with extra
+top-level facts and local suggestions without an assumed expectation.
+It requires a certifiable contract and at least one assertion. The
+`outstanding` count includes every outstanding contract, theorem and case
+certificate. The process returns 0 for `ok`, 1 for an incomplete or failed
+check and 2 for input errors. With `--json`, input errors include `error`.
+
+Existing programs without review entries can have `ok=true` and `ready=false`.
+`ready` additionally requires an independent baseline, at least one linked
+decision, zero gaps and zero outstanding checks. If review entries are
+present, `ok` also requires `ready`. The field describes the reviewed formal
+model only. `outside_proof` lists the remaining human and integration work.
+One successful witness establishes satisfiability. A call graph establishes
+syntactic use. Neither guarantees the rule affects a final outcome. Add a
+theorem or a focused challenge case for that distinction.
 
 ## Defining FormSpec
 
@@ -232,7 +357,9 @@ each declaration in this model. Typed reports include `types`, `entities`, `pred
 include `inputs` and `clauses`, with each suggestion labeled separately.
 Missing descriptions appear as empty strings. The report lists expectations
 as written. Run the cases to check them and `make prove` to check theorems.
-`make demo` also exports one JSON report per demo to `demos/build/`.
+`make demo` also exports these descriptions to `demos/build/`. Compare
+`demos/build/refund.json` with `demos/build/refund.check.json` to see the
+difference between declared obligations and the checked results.
 
 Descriptions and units help people interpret the formulas. They never add
 facts or change a theorem. A reviewer should resolve any disagreement

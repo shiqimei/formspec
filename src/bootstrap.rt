@@ -32,6 +32,7 @@ impl Specification<'_> {
             ("valid_model", "Bool Bool Nat Nat"),
             ("valid_case", "Bool Bool Bool Bool Bool"),
             ("applies", "Bool Nat Bool"),
+            ("review_ready", "Bool Nat Nat Nat"),
             ("assignable", "Bool Bool Bool"),
             ("valid_operands", "Bool Bool Bool Bool"),
             ("in_scope", "Nat Nat"),

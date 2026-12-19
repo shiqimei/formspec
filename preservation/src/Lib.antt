@@ -4,6 +4,7 @@ pub mod Evidence
 pub mod Lexer
 pub mod Surface
 pub mod Source
+pub mod Review
 pub mod Typing
 pub mod Compiler
 pub mod Bootstrap

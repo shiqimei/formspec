@@ -48,7 +48,7 @@ multiple (file prior _ _) seen = seen || multiple prior true
 multiple (add prior _) seen = multiple prior seen
 
 abbrev fact : Declaration → Bool
-fact (clause (report _ _ none _)) = true
+fact (clause (report false _ none _)) = true
 fact _ = false
 
 abbrev facts : Book → Bool

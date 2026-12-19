@@ -1,0 +1,13 @@
+#![dialect(Rattle)]
+
+ghost { use Rattle.decisions.specs.Bindings as policy };
+
+#[total]
+pub fn approve(age: u32, opened: bool, final_sale: bool, defect: bool, refunded: bool) -> (bool, bool)
+    ensures { result ≡ policy.approve age opened final_sale defect refunded }
+{
+    let ordinary = !refunded && age <= 1_209_600 && !final_sale && !opened;
+    let exception = age <= 2_592_000 && defect && !refunded;
+    let approved = ordinary || exception;
+    (approved, !approved)
+}

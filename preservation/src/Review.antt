@@ -1,0 +1,83 @@
+from Prim.Native.String use String, [], ◌++◌
+from std.Bool use cond, false, true
+from std.Path use ◌≡◌
+from Preservation.Expression use Expr, Names, argument, binary, bind, done, finish, implies, invoke,
+    same, variable
+from Preservation.Source use Book, add, blank, file
+from Preservation.Statement use Binders, end, existential, universal
+from Preservation.Surface use Declaration, Samples, ask, empty_samples, implementation, intent, predicate,
+    sample, theorem
+
+pub data Kind : Type 0 where
+  soundness completeness reachability : Kind
+
+abbrev reference : Book → String → String
+reference blank _ = ""
+reference (file prior _ _) name = reference prior name
+reference (add prior (intent id _ formal _ _)) name =
+    cond (same id name) formal (reference prior name)
+reference (add prior _) name = reference prior name
+
+abbrev decision : Book → String → String
+decision blank _ = ""
+decision (file prior _ _) name = decision prior name
+decision (add prior (implementation id target)) name =
+    cond (same id name) target (decision prior name)
+decision (add prior _) name = decision prior name
+
+abbrev examples : Book → String → Samples
+examples blank _ = empty_samples
+examples (file prior _ _) name = examples prior name
+examples (add prior (intent id _ _ _ values)) name =
+    cond (same id name) values (examples prior name)
+examples (add prior _) name = examples prior name
+
+abbrev parameters : Book → String → Names
+parameters blank _ = done
+parameters (file prior _ _) name = parameters prior name
+parameters (add prior (predicate id params _)) name =
+    cond (same id name) params (parameters prior name)
+parameters (add prior _) name = parameters prior name
+
+abbrev arguments : Names → Expr
+arguments done = finish false
+arguments (bind name _ rest) = argument "" (variable name) (arguments rest)
+
+abbrev quantify : Names → Binders
+quantify done = end
+quantify (bind name sort rest) = universal name sort (quantify rest)
+
+abbrev witnessed : Names → Samples → Binders → String → Expr → Declaration
+witnessed done empty_samples prior name body = theorem name prior body
+witnessed (bind key sort rest) (sample value values) prior name body =
+    witnessed rest values (existential key sort value prior) name body
+witnessed _ _ _ _ _ = ask ""
+
+abbrev reverse : Names → Names → Names
+reverse done prior = prior
+reverse (bind key sort rest) prior = reverse rest (bind key sort prior)
+
+abbrev reverse_samples : Samples → Samples → Samples
+reverse_samples empty_samples prior = prior
+reverse_samples (sample value rest) prior = reverse_samples rest (sample value prior)
+
+abbrev obligation : Kind → String → Names → Expr → Expr → Samples → Declaration
+obligation soundness name params formal actual _ =
+    theorem ("formspec_soundness_" ++ name) (quantify params) (binary implies actual formal)
+obligation completeness name params formal actual _ =
+    theorem ("formspec_completeness_" ++ name) (quantify params) (binary implies formal actual)
+obligation reachability name params formal _ values =
+    witnessed (reverse params done) (reverse_samples values empty_samples) end
+        ("formspec_reachability_" ++ name) formal
+
+abbrev expected : Book → Kind → String → Declaration
+expected prior kind name =
+    let formal = reference prior name in
+    let params = parameters prior formal in
+    let args = arguments params in
+    obligation kind name params (invoke formal args) (invoke (decision prior name) args) (examples prior name)
+
+abbrev pub Matches : Book → Kind → String → Type 0
+Matches (add (file prior _ []) (theorem label binders body)) kind name =
+    theorem label binders body ≡ expected prior kind name
+Matches _ _ _ = false ≡ true

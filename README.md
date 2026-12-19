@@ -5,12 +5,50 @@ What does `subtotal >= 5000` mean? In the checkout demo it means at least
 defines the unit, currency and scope of the comparison alongside the rule.
 
 FormSpec is a requirements language written in Rattle. An agent translates
-the request into a single `requirements.spec` file. Review the types, decisions,
+the request into `.spec` files. Review the types, decisions,
 properties and examples together, run the examples, then prove the properties
 and check the implementation against the generated AnTT contract.
 The checked build also proves that the contract preserves the executable
 meaning of the source. Run `make preservation` to check all four kinds
 of translation and try deliberately incorrect ones.
+
+## Can four passing examples hide a refund bug?
+
+The [refund policy](demos/refund/baseline.spec) allows ordinary returns
+through day 14 and verified defects through day 30. A previous refund
+blocks both. The [candidate decision](demos/refund/requirements.spec)
+includes four examples. Every one still passes if the agent accidentally
+drops the defect exception.
+
+After [setup](#setup), run the checked decision with the independent
+[challenge cases](demos/refund/challenge.spec).
+
+```sh
+make formspec
+bazel-bin/formspec check --baseline demos/refund/baseline.spec \
+    demos/refund/requirements.spec demos/refund/challenge.spec
+make review
+```
+
+`implements Refund by approve` asks for two proofs over **every** request.
+Soundness rules out extra refunds. Completeness rules out missed refunds.
+Four additional proofs check witnesses for the declared intents. `make review`
+runs the following experiments against the four initial cases.
+
+| Change | Examples | Soundness | Completeness | Review |
+| --- | --- | --- | --- | --- |
+| Original | Pass | Proved | Proved | Ready |
+| Allow repeated defect refunds | Pass | No proof | Proved | Blocked |
+| Drop the defect exception | Pass | Proved | No proof | Blocked |
+| Drop the exception from both formulas, retain intent R3 | Pass | Proved | Proved | Uncovered R3 |
+| Reopen the inspection question | Pass | Proved | Proved | Open question |
+
+Add `--json` to `check` for the [agent report](GUIDE.md#checking-intent).
+The report connects intent IDs, predicates, assumptions, questions, proof
+statements and individual case outcomes. Reviewers supply the inventory
+of intents. An omission from that inventory can escape every check.
+
+## Write a specification
 
 Here is a runnable excerpt from [checkout](demos/delivery/requirements.spec).
 
@@ -80,7 +118,7 @@ The [Rattle seed](src/seed.rt) reads the productions. The resulting parser
 reads the entire definition and regenerates a normalized `.spec`. That file
 starts the next round independently. `make bootstrap` requires identical
 definitions, identical AnTT contracts and matching results on the demos.
-It checks 12 language theorems and three cases with AnTT and both Core
+It checks 13 language theorems and three cases with AnTT and both Core
 kernels. AnTT also checks that the original and regenerated definitions
 have equal normalized productions and executable declarations.
 Inspect `build/formspec.json` and `bootstrap/build/check.log`.
@@ -124,12 +162,13 @@ make verify CASE='--case boundary demos/delivery/requirements.spec'
 | Executable requirements | Rattle implementation | What to check |
 | --- | --- | --- |
 | [Delivery](demos/delivery/requirements.spec) | [`free_delivery`](demos/src/delivery.rt) | The threshold includes 5,000 cents. International orders always incur a charge. |
+| [Refund](demos/refund/requirements.spec) | [`approve`](demos/src/refund.rt) | The day-30 defect exception cannot override a previous refund. |
 | [Cancellation](demos/cancellation/requirements.spec) | [`can_cancel`](demos/src/cancellation.rt) | Does an empty ledger establish that the order has yet to ship? |
 | [Release](demos/release/requirements.spec) | [`may_deploy`](demos/src/release.rt) | A waiver and passing checks permit a release while a freeze forbids it. |
 
-`make demo` first bootstraps the language, then checks three Rattle
-implementations, compares their results with all 13 default cases and
-checks 14 AnTT scenario certificates. The
+`make demo` first bootstraps the language, then checks four Rattle
+implementations, compares their results with all 20 default cases and
+checks 21 AnTT scenario certificates. It also checks the independent refund baseline. The
 extra run explores an unconfirmed ledger assumption. Selected results include
 
 ```text
@@ -191,8 +230,8 @@ make preservation
 `within(weight, limit)` agrees with the source for **every** weight and
 limit. `make preservation` changes the output to `limit <= weight`.
 The changed target passes its own checks. The preservation proof fails.
-The same command checks six more failures, including a substituted
-existential witness that still satisfies its theorem.
+The same command checks seven more failures, including a substituted
+existential witness and a tautology in place of refund soundness.
 
 The [compiler theorem](preservation/src/Compiler.antt) proves soundness of
 translation validation. Each checked compilation supplies the theorem's
@@ -251,7 +290,7 @@ another request into a reviewable `.spec` specification.
   derivation or counterexample for each sign. `make demo` rechecks the
   certificates with both AnTT Core kernels using a fresh cache. See
   `demos/build/check.log`.
-- **Implementations.** Rattle checks the three total decision functions
+- **Implementations.** Rattle checks the four total decision functions
   against the generated contracts through the bindings. It also checks
   [suggestion admission](src/kernel.rt) and [additional properties](demos/proofs/Lib.antt).
 - **Compiler.** `make prove`, `make verify`, `make bootstrap` and `make demo`
@@ -266,8 +305,9 @@ another request into a reviewable `.spec` specification.
 
 ## Setup
 
-Use x86-64 Linux with AVX2, GNU Make, GNU sed, Bazelisk installed as `bazel`, GCC
-and rustup. FormSpec pins Bazel 9.3.1 and expects a sibling Rattle checkout.
+Use x86-64 Linux with AVX2, Bash, GNU Make, GNU sed, Bazelisk installed as `bazel`, GCC
+and rustup. The `make review` regression suite also uses `jq`.
+FormSpec pins Bazel 9.3.1 and expects a sibling Rattle checkout.
 Start in the directory that will contain both repositories.
 
 ```sh

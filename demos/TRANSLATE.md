@@ -1,8 +1,9 @@
 # Translate human intent into FormSpec
 
 Give an agent the request in conversation, including any examples and open
-questions. Ask it to produce one executable `requirements.spec` in English.
-Keep the reviewed file as the source of truth.
+questions. Keep every requirement and review decision in English `.spec`
+files. For a typed decision, use the [refund baseline](refund/baseline.spec)
+and [candidate](refund/requirements.spec) as the starting point.
 
 To inspect the language itself, run `make bootstrap` and read
 `build/formspec.json`. Its `grammar` entries give the accepted syntax.
@@ -12,8 +13,7 @@ rule such as witness scope or the effect of an assumption. Use
 `bazel-bin/formspec --language build/stage2.spec --describe FILE.spec`
 to validate a translation with that generated language.
 
-> Read the request and the [language guide](../GUIDE.md). Write
-> `demos/<topic>/requirements.spec`. Express each decision, constraint and
+> Read the request and the [language guide](../GUIDE.md). Express each decision, constraint and
 > named example in FormSpec. Use a theorem for each general property that
 > the typed language can express. Wrap the file in `spec Name { ... }`.
 > Describe the decision, inputs, predicates, properties and cases in place.
@@ -23,6 +23,39 @@ to validate a translation with that generated language.
 > Preserve uncertainty and conflicting reports. Keep conjectures separate
 > from confirmed rules. Return unresolved questions for human review.
 > Run the specification and check its AnTT contract before implementing it.
+
+## Split review from implementation
+
+1. Write `baseline.spec`. Give each requirement a stable `intent` ID, a
+   description and an origin when known. Record inferred conventions as
+   `assumption` entries and unresolved issues as `question` entries. Start
+   with `status proposed` or `status open`. Only a reviewer can authorize
+   recording a confirmation or answer.
+2. Define a reference predicate per rule. Use `formal` to link each intent,
+   `requires` for the inputs it relies on and `witness` for a satisfying
+   example. Compose the rules into a reference decision. Check the inventory
+   against the original request before fixing the baseline.
+3. Keep the reviewed baseline fixed. In `requirements.spec`, implement the
+   decision with a separate predicate, link it with `implements ID by NAME`,
+   select it with `ask` and add examples. Keep independent boundary probes
+   in `challenge.spec`. In the refund demo, test a repeat payment for a
+   defective item as well as the last eligible second.
+4. Run `check --json`. Report the mapped requirements, gaps, proved
+   statements, outstanding statements and assumptions outside the proof.
+   Include failing case inputs and the exact diagnostic for each failed
+   theorem. Preserve a failing baseline until a reviewer decides to change it.
+   A successful ordinary evaluation says nothing about theorem search.
+
+```sh
+make formspec
+bazel-bin/formspec --describe demos/refund/baseline.spec demos/refund/requirements.spec
+bazel-bin/formspec check --json --baseline demos/refund/baseline.spec \
+    demos/refund/requirements.spec demos/refund/challenge.spec
+```
+
+The refund demo records example review decisions for a fictional policy.
+For a new integration, verify the actual source of each field. A proposed
+assumption can coexist with proved theorems and still block readiness.
 
 ## Choose the model
 
@@ -67,7 +100,7 @@ record confirmed changes in the `.spec` file.
 
 ## Implement the reviewed specification
 
-> Keep the reviewed `requirements.spec` fixed. Register its generated contract
+> Keep the reviewed `.spec` files fixed. Register the ordered sources of the generated contract
 > in `demos/BUILD.bazel` and `demos/specs/Lib.antt`. Connect concrete
 > arguments to the generated module in `demos/specs/Bindings.antt`. Explain
 > any mapping that needs human judgment. Implement a total Rattle function

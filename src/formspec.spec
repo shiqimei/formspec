@@ -11,7 +11,7 @@ spec FormSpec {
 
     syntax document { wrapped | declaration* }
     syntax wrapped { "spec" name "{" (description | declaration)* "}" }
-    syntax declaration { production | meaning | quantity | entity | predicate | theorem | input | question | fact | rule | suggestion | scenario }
+    syntax declaration { production | meaning | intent | assumption | inquiry | implementation | quantity | entity | predicate | theorem | input | question | fact | rule | suggestion | scenario }
     syntax production { ("token" | "syntax") name "{" choice "}" }
     syntax choice { sequence ("|" sequence)* }
     syntax sequence { piece+ }
@@ -19,6 +19,17 @@ spec FormSpec {
     syntax atom { name | quoted | "(" choice ")" }
     syntax meaning { "meaning" ("common" | "typed" | "evidence") name quoted }
     syntax description { "description" quoted }
+
+    # Reviewed requirements and their links to executable decisions.
+    syntax origin { "origin" quoted }
+    syntax review_state { "proposed" | "confirmed" }
+    syntax formal { "formal" name }
+    syntax dependency { "requires" name }
+    syntax intent { "intent" name "{" description origin? "status" review_state formal? dependency* witness* "}" }
+    syntax assumption { "assumption" name "{" description origin? "status" review_state "}" }
+    syntax inquiry { "question" name "{" description origin? "status" resolution "}" }
+    syntax resolution { "open" | "resolved" "answer" quoted }
+    syntax implementation { "implements" name "by" name }
 
     # Typed declarations and the binding structure of expressions.
     syntax quantity { "type" name "=" "Nat" "{" (description | unit | currency)* "}" }
@@ -76,6 +87,13 @@ spec FormSpec {
     meaning common case "Names are unique across files. Each case needs a question and one default expectation. Cases never share local evidence."
     meaning common expect "An assertion about the first question. It supplies no evidence. An assuming entry applies only to that single local suggestion."
     meaning common composition "A typed program has at most one question and no evidence declarations. Extra top-level facts in a multi-file exploration suspend case assertions."
+    meaning common intent "Record a requirement ID, its human meaning, optional origin and review status. A proposed intent or missing formal predicate leaves a gap. Review IDs are unique across files."
+    meaning common assumption "A premise about the environment. Confirmation records human review only. It supplies no logical axiom or evidence."
+    meaning common requires "Attach an assumption ID to an intent. A missing or proposed assumption blocks readiness. Dependencies flow through the reference predicate call graph."
+    meaning common question "Track a design question as open or resolved with a written answer. This is separate from the executable ask query."
+    meaning common baseline "Pass an independently reviewed spec first with check --baseline. Keep intent and reference definitions there and implementations in the other files. Check coverage against the named intents."
+    meaning typed formal "Name a reference predicate. Supply one witness per parameter for an existential reachability proof. A reachable predicate can still be redundant in a decision."
+    meaning typed implements "Link an intent to a distinct decision with the same parameter types. Check implementation implies reference for soundness and reference implies implementation for completeness. Every intent must be used by a linked reference."
 
     meaning typed Bool "A known truth value. True supports the question and false opposes it."
     meaning typed Nat "A nonnegative integer. Literals fit u64 and take their type from context. Numeric types lower to unbounded natural numbers in AnTT."
@@ -119,6 +137,10 @@ spec FormSpec {
 
     predicate applies(exploring: Bool, selections: Nat, matches: Bool) {
         !exploring & selections <= 1 & matches
+    }
+
+    predicate review_ready(independent: Bool, decisions: Nat, gaps: Nat, outstanding: Nat) {
+        independent & decisions > 0 & gaps == 0 & outstanding == 0
     }
 
     predicate assignable(same: Bool, numeric_target: Bool, literal: Bool) {
@@ -168,6 +190,11 @@ spec FormSpec {
     theorem combined_assumptions_skip_single_expectations {
         forall count: Nat, forall matches: Bool,
             count > 1 -> !applies(false, count, matches)
+    }
+
+    theorem readiness_requires_all_proofs {
+        forall independent: Bool, forall decisions: Nat, forall gaps: Nat, forall outstanding: Nat,
+            review_ready(independent, decisions, gaps, outstanding) -> outstanding == 0 & gaps == 0
     }
 
     theorem nominal_types_are_distinct {

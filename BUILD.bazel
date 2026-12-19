@@ -1,6 +1,14 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 
 rattle_binary(
-    name = "formspec",
+    name = "formspec_core",
     deps = ["@rattle//library/std"],
+)
+
+genrule(
+    name = "formspec_cli",
+    srcs = [":formspec_core", "checks/cli.sh"],
+    outs = ["formspec"],
+    cmd = "cp $(location checks/cli.sh) $@ && chmod +x $@",
+    executable = True,
 )

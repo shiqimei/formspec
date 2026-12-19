@@ -1,8 +1,9 @@
 from Prim.Native.Nat use ℕ
 use Rattle.decisions.specs.Cancellation
 use Rattle.decisions.specs.Delivery
+use Rattle.decisions.specs.Refund
 use Rattle.decisions.specs.Release
-from std.Bool use Bool
+from std.Bool use Bool, not
 
 abbrev pub can_cancel : Bool → Bool → Bool → Bool → Bool × Bool
 can_cancel paid waiting pickup empty = Cancellation.answer_can_cancel (record {
@@ -20,6 +21,17 @@ free_delivery domestic plus cents =
       plus_member = plus;
     } in
     (Delivery.free_delivery order, Delivery.charge_delivery order)
+
+abbrev pub approve : ℕ → Bool → Bool → Bool → Bool → Bool × Bool
+approve age opened finalSale verifiedDefect alreadyRefunded =
+    let request : Refund.Request = record {
+      age = age;
+      opened = opened;
+      finalSale = finalSale;
+      verifiedDefect = verifiedDefect;
+      alreadyRefunded = alreadyRefunded;
+    } in
+    (Refund.approve request, not (Refund.approve request))
 
 abbrev pub may_deploy : Bool → Bool → Bool → Bool → Bool × Bool
 may_deploy approved waiver passed frozen = Release.answer_may_deploy (record {

@@ -54,7 +54,8 @@ emit state symbol = record state {
   }
 
 abbrev metadata : String → Bool
-metadata word = same word "description " || same word "unit " || same word "currency "
+metadata word = same word "description " || same word "unit " || same word "currency " ||
+    same word "origin " || same word "answer "
 
 abbrev boundary : State → State
 boundary state = cond (same state.word "") state

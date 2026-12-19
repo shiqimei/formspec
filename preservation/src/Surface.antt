@@ -110,9 +110,25 @@ abbrev actions : Actions → String
 actions complete = ""
 actions (next item rest) = action item ++ actions rest
 
+abbrev dependencies : Keys → String
+dependencies none = ""
+dependencies (key name rest) = "requires " ++ word name ++ dependencies rest
+
+pub data Samples : Type 0 where
+  empty_samples : Samples
+  sample : Expr → Samples → Samples
+
+abbrev samples : Samples → String
+samples empty_samples = ""
+samples (sample item rest) = "witness " ++ expression item 0 ++ samples rest
+
 pub data Declaration : Type 0 where
   production : Bool → String → String → Declaration
   meaning : String → String → Declaration
+  intent : String → String → String → Keys → Samples → Declaration
+  assumption : String → String → Declaration
+  inquiry : String → String → Declaration
+  implementation : String → String → Declaration
   quantity : String → Declaration
   entity : String → Fields → Declaration
   predicate : String → Names → Expr → Declaration
@@ -127,6 +143,12 @@ spell (production lexical name grammar) =
     cond lexical "token " "syntax " ++ word name ++ "{" ++
     cond (ltb (len grammar) (find grammar "}")) grammar "?" ++ "}"
 spell (meaning model name) = "meaning " ++ word model ++ word name ++ "@"
+spell (intent name status formal needs examples) =
+    "intent " ++ word name ++ "{status " ++ word status ++
+    cond (same formal "") "" ("formal " ++ word formal) ++ dependencies needs ++ samples examples ++ "}"
+spell (assumption name status) = "assumption " ++ word name ++ "{status " ++ word status ++ "}"
+spell (inquiry name status) = "question " ++ word name ++ "{status " ++ word status ++ "}"
+spell (implementation name decision) = "implements " ++ word name ++ "by " ++ word decision
 spell (quantity name) = "type " ++ word name ++ "=Nat {}"
 spell (entity name bindings) = "entity " ++ word name ++ "{" ++ fields bindings ++ "}"
 spell (predicate name bindings body) =

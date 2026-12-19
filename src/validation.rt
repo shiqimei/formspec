@@ -170,6 +170,19 @@ impl Validation {
             "production" => Ok(format!("Surface.production {} {:?} (Lexer.tokens {:?})",
                 node.part(0)?.text == "token", node.name()?, node.child("choice")?.text)),
             "meaning" => Ok(format!("Surface.meaning {:?} {:?}", node.part(1)?.text, node.name()?)),
+            "intent" => {
+                let formal = node.find("formal").map(Node::name).transpose()?.unwrap_or_default();
+                let needs = node.all("dependency").map(Node::name).collect::<Result<Vec<_>, _>>()?;
+                let mut samples = "Surface.empty_samples".to_string();
+                for item in node.children.iter().rev().filter(|child| child.kind == "witness") {
+                    samples = format!("(Surface.sample {} {samples})", expression(item.child("expression")?)?);
+                }
+                Ok(format!("Surface.intent {:?} {:?} {formal:?} {} {samples}",
+                    node.name()?, node.child("review_state")?.text, keys(&needs)))
+            }
+            "assumption" => Ok(format!("Surface.assumption {:?} {:?}", node.name()?, node.child("review_state")?.text)),
+            "inquiry" => Ok(format!("Surface.inquiry {:?} {:?}", node.name()?, node.child("resolution")?.part(0)?.text)),
+            "implementation" => Ok(format!("Surface.implementation {:?} {:?}", node.name()?, node.part(3)?.text)),
             "input" => Ok(format!("Surface.input {:?}", Literal::parse(node.child("literal")?)?.text())),
             "question" => {
                 self.questions.push(node.name()?);

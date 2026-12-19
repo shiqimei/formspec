@@ -1,6 +1,7 @@
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
-from Rattle.decisions.specs.Bindings use can_cancel, free_delivery, may_deploy
+from Rattle.decisions.specs.Bindings use approve, can_cancel, free_delivery, may_deploy
 use Rattle.decisions.specs.Delivery
+use Rattle.decisions.specs.Refund
 from std.Bool use Bool, false, true
 from std.Path use refl, ◌≡◌
 
@@ -15,6 +16,11 @@ pub delivery_binding : (order : Delivery.Order)
     → free_delivery order.domestic order.plus_member order.subtotal
       ≡ (Delivery.free_delivery order, Delivery.charge_delivery order)
 delivery_binding order = refl
+
+pub refund_binding : (request : Refund.Request)
+    → (approve request.age request.opened request.finalSale request.verifiedDefect request.alreadyRefunded).0
+      ≡ Refund.approve request
+refund_binding request = refl
 
 pub waiver_still_requires_checks :
     (approved frozen : Bool) → (may_deploy approved true false frozen).0 ≡ false
