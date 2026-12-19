@@ -1,2 +1,0 @@
-fact approved_checks: checks_passed | The approved build passed its checks.
-fact approved_review: reviewer_approval | The approved row records approval from a reviewer.

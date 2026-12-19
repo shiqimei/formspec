@@ -8,30 +8,45 @@ use cancellation::can_cancel;
 use delivery::free_delivery;
 use release::may_deploy;
 
-fn show(case: &str, decision: (bool, bool)) {
+fn flag(value: &str) -> Result<bool, String> {
+    match value {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(format!("expected a Boolean input, got '{value}'")),
+    }
+}
+
+fn decide(args: &[String]) -> Result<(bool, bool), String> {
+    match args {
+        [topic, paid, waiting, pickup, empty] if topic == "cancellation" => {
+            Ok(can_cancel(flag(paid)?, flag(waiting)?, flag(pickup)?, flag(empty)?))
+        }
+        [topic, subtotal, domestic, plus] if topic == "delivery" => {
+            let cents = subtotal.parse::<u32>().map_err(|_| "expected a u32 subtotal")?;
+            Ok(free_delivery(flag(domestic)?, flag(plus)?, cents))
+        }
+        [topic, approved, waiver, passed, frozen] if topic == "release" => {
+            Ok(may_deploy(flag(approved)?, flag(waiver)?, flag(passed)?, flag(frozen)?))
+        }
+        _ => Err("expected a demo name and its inputs in declaration order".to_string()),
+    }
+}
+
+fn main() -> u8 {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let decision = match decide(&args) {
+        Ok(value) => value,
+        Err(error) => {
+            eprintln!("decisions: {error}");
+            return 2;
+        }
+    };
     let answer = match decision {
         (true, false) => "supported",
         (false, true) => "opposed",
         (false, false) => "unknown",
         (true, true) => "conflict",
     };
-    println!("{case} {answer}");
-}
-
-fn main() {
-    show("cancellation/ledger", can_cancel(true, false, false, true));
-    show("cancellation/waiting", can_cancel(true, true, false, false));
-    show("cancellation/collected", can_cancel(true, false, true, false));
-    show("cancellation/disputed", can_cancel(true, true, true, false));
-
-    show("delivery/below", free_delivery(true, false, 4_999));
-    show("delivery/boundary", free_delivery(true, false, 5_000));
-    show("delivery/member", free_delivery(true, true, 1));
-    show("delivery/abroad", free_delivery(false, true, 8_000));
-
-    show("release/unreviewed", may_deploy(false, false, true, false));
-    show("release/approved", may_deploy(true, false, true, false));
-    show("release/waived", may_deploy(false, true, true, false));
-    show("release/frozen", may_deploy(false, false, false, true));
-    show("release/collision", may_deploy(false, true, true, true));
+    println!("{answer}");
+    0
 }

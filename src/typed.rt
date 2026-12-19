@@ -1,0 +1,502 @@
+use crate::contract::antt_module;
+use crate::knowledge::identifier;
+
+struct Binding {
+    name: String,
+    ty: String,
+}
+
+struct Entity {
+    name: String,
+    fields: Vec<Binding>,
+}
+
+struct Predicate {
+    name: String,
+    parameters: Vec<Binding>,
+    body: usize,
+}
+
+enum Operation {
+    Constant(u64),
+    Variable(usize),
+    Record(Vec<usize>),
+    Field(usize, usize, usize),
+    Call(usize, Vec<usize>),
+    Not(usize),
+    Binary(String, usize, usize),
+}
+
+struct Term {
+    ty: String,
+    code: String,
+    operation: Operation,
+}
+
+#[derive(Default)]
+pub struct Program {
+    entities: Vec<Entity>,
+    predicates: Vec<Predicate>,
+    theorems: Vec<String>,
+    terms: Vec<Term>,
+    module: String,
+}
+
+pub struct Instance {
+    pub arguments: Vec<u64>,
+    pub answer: bool,
+    call: String,
+}
+
+fn antt_type(ty: &str) -> &str {
+    match ty {
+        "Money" | "Nat" => "ℕ",
+        _ => ty,
+    }
+}
+
+fn numeric(ty: &str) -> bool {
+    matches!(ty, "Nat" | "Money" | "number")
+}
+
+fn compatible(expected: &str, actual: &str) -> bool {
+    expected == actual || (actual == "number" && numeric(expected))
+}
+
+fn check_type(expected: &str, actual: &str) -> Result<(), String> {
+    if !compatible(expected, actual) {
+        return Err(format!("expected {expected}, found {actual}"));
+    }
+    Ok(())
+}
+
+struct Tokens {
+    words: Vec<String>,
+    index: usize,
+}
+
+impl Tokens {
+    fn new(source: &str) -> Result<Self, String> {
+        let mut words = Vec::new();
+        let mut rest = source.trim_start();
+        while !rest.is_empty() {
+            let length = if rest.starts_with("->") || rest.starts_with(">=")
+                || rest.starts_with("<=") || rest.starts_with("==") || rest.starts_with("!=")
+            {
+                2
+            } else if b"(){}.,:!&|<>".contains(&rest.as_bytes()[0]) {
+                1
+            } else {
+                rest.bytes().take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_').count()
+            };
+            if length == 0 {
+                return Err(format!("unexpected character near '{rest}'"));
+            }
+            words.push(rest[..length].to_string());
+            rest = rest[length..].trim_start();
+        }
+        Ok(Self { words, index: 0 })
+    }
+
+    fn peek(&self) -> &str {
+        self.words.get(self.index).map(|word| word.as_str()).unwrap_or("")
+    }
+
+    fn take(&mut self, word: &str) -> bool {
+        if self.peek() != word {
+            return false;
+        }
+        self.index += 1;
+        true
+    }
+
+    fn require(&mut self, word: &str) -> Result<(), String> {
+        if !self.take(word) {
+            return Err(format!("expected '{word}', found '{}'", self.peek()));
+        }
+        Ok(())
+    }
+
+    fn name(&mut self) -> Result<String, String> {
+        let value = identifier(self.peek())?;
+        self.index += 1;
+        Ok(value)
+    }
+
+    fn finish(&self) -> Result<(), String> {
+        if self.peek().is_empty() {
+            Ok(())
+        } else {
+            Err(format!("unexpected token '{}'", self.peek()))
+        }
+    }
+}
+
+impl Program {
+    pub fn is_empty(&self) -> bool {
+        self.module.is_empty()
+    }
+
+    pub fn module(&self) -> String {
+        antt_module(&self.module)
+    }
+
+    pub fn certificate(&self, query: &str, instance: &Instance) -> String {
+        antt_module(&format!(
+            "{}\npub answer_{query} : {} ≡ {}\nanswer_{query} = refl\n",
+            self.module, instance.call, instance.answer
+        ))
+    }
+
+    pub fn require_predicate(&self, name: &str) -> Result<(), String> {
+        if !self.predicates.iter().any(|predicate| predicate.name == name) {
+            return Err(format!("unknown predicate '{name}'"));
+        }
+        Ok(())
+    }
+
+    fn entity(&self, name: &str) -> Option<&Entity> {
+        self.entities.iter().find(|entity| entity.name == name)
+    }
+
+    fn width(&self, ty: &str) -> usize {
+        match self.entity(ty) {
+            Some(entity) => entity.fields.iter().map(|field| self.width(&field.ty)).sum(),
+            None => 1,
+        }
+    }
+
+    fn binding(&self, tokens: &mut Tokens, bindings: &[Binding]) -> Result<Binding, String> {
+        let name = tokens.name()?;
+        if matches!(name.as_str(), "true" | "false" | "forall" | "exists" | "witness")
+            || bindings.iter().any(|prior| prior.name == name)
+        {
+            return Err(format!("invalid or duplicate binding '{name}'"));
+        }
+        tokens.require(":")?;
+        let ty = tokens.name()?;
+        if !matches!(ty.as_str(), "Bool" | "Money" | "Nat") && self.entity(&ty).is_none() {
+            return Err(format!("unknown type '{ty}'"));
+        }
+        Ok(Binding { name, ty })
+    }
+
+    pub fn declare(&mut self, source: &str) -> Result<(), String> {
+        let mut tokens = Tokens::new(source)?;
+        let kind = tokens.name()?;
+        let name = tokens.name()?;
+        if matches!(name.as_str(), "Bool" | "Money" | "Nat" | "number" | "true" | "false" | "not"
+            | "leb" | "ltb" | "eqb" | "beq" | "refl" | "grind" | "forall" | "exists" | "witness")
+            || name.starts_with("arg_") || name.starts_with("answer_")
+            || self.entity(&name).is_some()
+            || self.predicates.iter().any(|item| item.name == name)
+            || self.theorems.contains(&name)
+        {
+            return Err(format!("reserved or duplicate declaration '{name}'"));
+        }
+        match kind.as_str() {
+            "entity" => {
+                tokens.require("{")?;
+                let mut fields = Vec::new();
+                let mut code = format!("\npub record {name} : Type 0 where\n");
+                while !tokens.take("}") {
+                    let field = self.binding(&mut tokens, &fields)?;
+                    code.push_str(&format!("  pub {} : {}\n", field.name, antt_type(&field.ty)));
+                    fields.push(field);
+                    tokens.take(",");
+                }
+                if fields.is_empty() {
+                    return Err(format!("entity '{name}' needs a field"));
+                }
+                self.entities.push(Entity { name, fields });
+                self.module.push_str(&code);
+            }
+            "predicate" => {
+                tokens.require("(")?;
+                let mut parameters = Vec::new();
+                loop {
+                    let parameter = self.binding(&mut tokens, &parameters)?;
+                    parameters.push(parameter);
+                    if !tokens.take(",") {
+                        break;
+                    }
+                }
+                tokens.require(")")?;
+                tokens.require("{")?;
+                let body = self.expression(&mut tokens, &parameters, 1)?;
+                tokens.require("}")?;
+                check_type("Bool", &self.terms[body].ty)?;
+                let mut signature = String::new();
+                let mut names = String::new();
+                for parameter in &parameters {
+                    signature.push_str(&format!("{} → ", antt_type(&parameter.ty)));
+                    names.push_str(&format!(" arg_{}", parameter.name));
+                }
+                self.module.push_str(&format!(
+                    "\nabbrev pub {name} : {signature}Bool\n{name}{names} = {}\n", self.terms[body].code
+                ));
+                self.predicates.push(Predicate { name, parameters, body });
+            }
+            "theorem" => self.theorem(name, &mut tokens)?,
+            _ => return Err(format!("unknown declaration '{kind}'")),
+        }
+        tokens.finish()
+    }
+
+    fn theorem(&mut self, name: String, tokens: &mut Tokens) -> Result<(), String> {
+        tokens.require("{")?;
+        let mut variables = Vec::new();
+        let mut existential = Vec::new();
+        while matches!(tokens.peek(), "forall" | "exists") {
+            existential.push(tokens.name()? == "exists");
+            let variable = self.binding(tokens, &variables)?;
+            variables.push(variable);
+            tokens.require(",")?;
+        }
+        let body = self.expression(tokens, &variables, 1)?;
+        check_type("Bool", &self.terms[body].ty)?;
+        let mut statement = format!("({} ≡ true)", self.terms[body].code);
+        let mut proof = "grind".to_string();
+        let mut witnesses = Vec::new();
+        for (index, variable) in variables.iter().enumerate() {
+            if existential[index] {
+                if !tokens.take("witness") {
+                    return Err(format!("missing witness for '{}'", variable.name));
+                }
+                let term = self.expression(tokens, &variables[..index], 1)?;
+                check_type(&variable.ty, &self.terms[term].ty)?;
+                witnesses.push(self.terms[term].code.clone());
+            }
+        }
+        tokens.require("}")?;
+        for (index, variable) in variables.iter().enumerate().rev() {
+            let argument = format!("arg_{}", variable.name);
+            let binder = format!("({argument} : {})", antt_type(&variable.ty));
+            if existential[index] {
+                let witness = witnesses.pop().unwrap();
+                statement = format!("({binder} × {statement})");
+                let ty = antt_type(&variable.ty);
+                proof = format!("(let {argument} : {ty} = {witness} in ({argument}, {proof}))");
+            } else {
+                statement = format!("({binder} → {statement})");
+                proof = format!("λ {argument}. {proof}");
+            }
+        }
+        self.module.push_str(&format!("\npub {name} : {statement}\n{name} = {proof}\n"));
+        self.theorems.push(name);
+        Ok(())
+    }
+
+    fn term(&mut self, ty: String, code: String, operation: Operation) -> usize {
+        let index = self.terms.len();
+        self.terms.push(Term { ty, code, operation });
+        index
+    }
+
+    fn expression(&mut self, tokens: &mut Tokens, scope: &[Binding], minimum: u8) -> Result<usize, String> {
+        let mut left = self.primary(tokens, scope)?;
+        loop {
+            let precedence = match tokens.peek() {
+                "->" => 1,
+                "|" => 2,
+                "&" => 3,
+                "==" | "!=" | "<" | "<=" | ">" | ">=" => 4,
+                _ => break,
+            };
+            if precedence < minimum {
+                break;
+            }
+            let operator = tokens.peek().to_string();
+            tokens.index += 1;
+            let next = if operator == "->" { precedence } else { precedence + 1 };
+            let right = self.expression(tokens, scope, next)?;
+            let first = &self.terms[left];
+            let second = &self.terms[right];
+            let boolean = first.ty == "Bool" && second.ty == "Bool";
+            let numbers = numeric(&first.ty) && numeric(&second.ty)
+                && (compatible(&first.ty, &second.ty) || compatible(&second.ty, &first.ty));
+            let valid = match operator.as_str() {
+                "&" | "|" | "->" => boolean,
+                "==" | "!=" => boolean || numbers,
+                _ => numbers,
+            };
+            if !valid {
+                return Err(format!("cannot apply '{operator}' to {} and {}", first.ty, second.ty));
+            }
+            let lhs = &first.code;
+            let rhs = &second.code;
+            let code = match operator.as_str() {
+                "&" => format!("({lhs} && {rhs})"),
+                "|" => format!("({lhs} || {rhs})"),
+                "->" => format!("((not {lhs}) || {rhs})"),
+                ">=" => format!("(leb {rhs} {lhs})"),
+                "<=" => format!("(leb {lhs} {rhs})"),
+                ">" => format!("(ltb {rhs} {lhs})"),
+                "<" => format!("(ltb {lhs} {rhs})"),
+                _ => {
+                    let equality = if boolean { "beq" } else { "eqb" };
+                    let test = format!("({equality} {lhs} {rhs})");
+                    if operator == "!=" { format!("(not {test})") } else { test }
+                }
+            };
+            left = self.term("Bool".to_string(), code, Operation::Binary(operator, left, right));
+        }
+        Ok(left)
+    }
+
+    fn primary(&mut self, tokens: &mut Tokens, scope: &[Binding]) -> Result<usize, String> {
+        if tokens.take("!") {
+            let operand = self.primary(tokens, scope)?;
+            check_type("Bool", &self.terms[operand].ty)?;
+            let code = format!("(not {})", self.terms[operand].code);
+            return Ok(self.term("Bool".to_string(), code, Operation::Not(operand)));
+        }
+        let mut result = if tokens.take("(") {
+            let inner = self.expression(tokens, scope, 1)?;
+            tokens.require(")")?;
+            inner
+        } else if matches!(tokens.peek(), "true" | "false") {
+            let word = tokens.name()?;
+            let value = if word == "true" { 1 } else { 0 };
+            self.term("Bool".to_string(), word, Operation::Constant(value))
+        } else if tokens.peek().as_bytes().first().is_some_and(|byte| byte.is_ascii_digit()) {
+            let number = tokens.peek().parse::<u64>().map_err(|_| format!("invalid natural number '{}'", tokens.peek()))?;
+            tokens.index += 1;
+            self.term("number".to_string(), number.to_string(), Operation::Constant(number))
+        } else {
+            let name = tokens.name()?;
+            if tokens.take("(") {
+                self.call(name, tokens, scope)?
+            } else if tokens.take("{") {
+                self.record(name, tokens, scope)?
+            } else {
+                let index = scope.iter().position(|variable| variable.name == name)
+                    .ok_or_else(|| format!("unbound variable '{name}'"))?;
+                self.term(scope[index].ty.clone(), format!("arg_{name}"), Operation::Variable(index))
+            }
+        };
+        while tokens.take(".") {
+            let name = tokens.name()?;
+            let term = &self.terms[result];
+            let entity = self.entity(&term.ty).ok_or_else(|| format!("{} has no fields", term.ty))?;
+            let index = entity.fields.iter().position(|field| field.name == name)
+                .ok_or_else(|| format!("unknown field '{}.{name}'", term.ty))?;
+            if let Operation::Record(fields) = &term.operation {
+                result = fields[index];
+                continue;
+            }
+            let ty = entity.fields[index].ty.clone();
+            let start = entity.fields[..index].iter().map(|field| self.width(&field.ty)).sum();
+            let operation = Operation::Field(result, start, self.width(&ty));
+            result = self.term(ty, format!("{}.{name}", term.code), operation);
+        }
+        Ok(result)
+    }
+
+    fn call(&mut self, name: String, tokens: &mut Tokens, scope: &[Binding]) -> Result<usize, String> {
+        let index = self.predicates.iter().position(|item| item.name == name)
+            .ok_or_else(|| format!("unknown predicate '{name}'"))?;
+        let mut arguments = Vec::new();
+        let mut code = format!("({name}");
+        for position in 0..self.predicates[index].parameters.len() {
+            if position > 0 {
+                tokens.require(",")?;
+            }
+            let argument = self.expression(tokens, scope, 1)?;
+            check_type(&self.predicates[index].parameters[position].ty, &self.terms[argument].ty)?;
+            code.push_str(&format!(" {}", self.terms[argument].code));
+            arguments.push(argument);
+        }
+        tokens.require(")")?;
+        code.push(')');
+        Ok(self.term("Bool".to_string(), code, Operation::Call(index, arguments)))
+    }
+
+    fn record(&mut self, name: String, tokens: &mut Tokens, scope: &[Binding]) -> Result<usize, String> {
+        let index = self.entities.iter().position(|item| item.name == name)
+            .ok_or_else(|| format!("unknown entity '{name}'"))?;
+        let mut values = Vec::new();
+        for _ in &self.entities[index].fields {
+            values.push(None);
+        }
+        while !tokens.take("}") {
+            let key = tokens.name()?;
+            let position = self.entities[index].fields.iter().position(|field| field.name == key)
+                .ok_or_else(|| format!("unknown field '{name}.{key}'"))?;
+            if values[position].is_some() {
+                return Err(format!("duplicate field '{name}.{key}'"));
+            }
+            tokens.require(":")?;
+            let value = self.expression(tokens, scope, 1)?;
+            check_type(&self.entities[index].fields[position].ty, &self.terms[value].ty)?;
+            values[position] = Some(value);
+            if tokens.peek() != "}" {
+                tokens.require(",")?;
+            }
+        }
+        let mut fields = Vec::new();
+        let mut code = "(record {".to_string();
+        for (position, field) in self.entities[index].fields.iter().enumerate() {
+            let value = values[position].ok_or_else(|| format!("missing field '{name}.{}'", field.name))?;
+            fields.push(value);
+            code.push_str(&format!(" {} = {};", field.name, self.terms[value].code));
+        }
+        code.push_str(" })");
+        Ok(self.term(name, code, Operation::Record(fields)))
+    }
+
+    fn evaluate(&self, index: usize, arguments: &[Vec<u64>]) -> Vec<u64> {
+        match &self.terms[index].operation {
+            Operation::Constant(value) => vec![*value],
+            Operation::Variable(position) => arguments[*position].clone(),
+            Operation::Record(fields) => {
+                let mut values = Vec::new();
+                for field in fields {
+                    values.extend(self.evaluate(*field, arguments));
+                }
+                values
+            }
+            Operation::Field(record, start, width) => {
+                self.evaluate(*record, arguments)[*start..*start + *width].to_vec()
+            }
+            Operation::Call(predicate, operands) => {
+                let actual: Vec<Vec<u64>> = operands.iter().map(|item| self.evaluate(*item, arguments)).collect();
+                self.evaluate(self.predicates[*predicate].body, &actual)
+            }
+            Operation::Not(operand) => vec![(self.evaluate(*operand, arguments)[0] == 0) as u64],
+            Operation::Binary(operator, left, right) => {
+                let lhs = self.evaluate(*left, arguments)[0];
+                let rhs = self.evaluate(*right, arguments)[0];
+                let value = match operator.as_str() {
+                    "&" => lhs != 0 && rhs != 0,
+                    "|" => lhs != 0 || rhs != 0,
+                    "->" => lhs == 0 || rhs != 0,
+                    "==" => lhs == rhs,
+                    "!=" => lhs != rhs,
+                    "<" => lhs < rhs,
+                    "<=" => lhs <= rhs,
+                    ">" => lhs > rhs,
+                    ">=" => lhs >= rhs,
+                    _ => unreachable!(),
+                };
+                vec![value as u64]
+            }
+        }
+    }
+
+    pub fn instance(&mut self, query: &str, input: &str) -> Result<Instance, String> {
+        let mut tokens = Tokens::new(&format!("{query}({input})"))?;
+        let call = self.expression(&mut tokens, &[], 1)?;
+        tokens.finish()?;
+        let mut arguments = Vec::new();
+        if let Operation::Call(_, parameters) = &self.terms[call].operation {
+            for parameter in parameters {
+                arguments.extend(self.evaluate(*parameter, &[]));
+            }
+        } else {
+            return Err("expected predicate arguments".to_string());
+        }
+        let answer = self.evaluate(call, &[])[0] != 0;
+        Ok(Instance { arguments, answer, call: self.terms[call].code.clone() })
+    }
+}

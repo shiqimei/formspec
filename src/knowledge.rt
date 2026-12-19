@@ -1,12 +1,12 @@
 use crate::kernel;
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Literal {
     pub name: String,
     pub negative: bool,
 }
 
-fn identifier(text: &str) -> Result<String, String> {
+pub(crate) fn identifier(text: &str) -> Result<String, String> {
     if !text.as_bytes().first().is_some_and(|byte| byte.is_ascii_alphabetic())
         || !text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
     {
@@ -27,6 +27,7 @@ impl Literal {
     }
 }
 
+#[derive(Clone)]
 pub struct Clause {
     pub id: String,
     pub premises: Vec<Literal>,
@@ -36,7 +37,7 @@ pub struct Clause {
 }
 
 impl Clause {
-    fn parse(line: &str) -> Result<Self, String> {
+    pub(crate) fn parse(line: &str) -> Result<Self, String> {
         let (statement, source) = line.split_once('|').ok_or("expected '| source text'")?;
         if source.trim().is_empty() {
             return Err("source text cannot be empty".to_string());
@@ -84,7 +85,7 @@ impl Clause {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Knowledge {
     pub inputs: Vec<Literal>,
     pub clauses: Vec<Clause>,
@@ -92,18 +93,15 @@ pub struct Knowledge {
 }
 
 impl Knowledge {
-    pub fn read(&mut self, path: &str, text: &str) -> Result<(), String> {
-        for (index, line) in text.lines().enumerate() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            self.add(line).map_err(|error| format!("{path}:{}: {error}", index + 1))?;
+    pub fn insert(&mut self, clause: Clause) -> Result<(), String> {
+        if self.clauses.iter().any(|other| other.id == clause.id) {
+            return Err(format!("duplicate id '{}'", clause.id));
         }
+        self.clauses.push(clause);
         Ok(())
     }
 
-    fn add(&mut self, line: &str) -> Result<(), String> {
+    pub fn add(&mut self, line: &str) -> Result<(), String> {
         if let Some(input) = line.strip_prefix("input ") {
             let literal = Literal::parse(input)?;
             if self.inputs.contains(&literal) {
@@ -116,11 +114,7 @@ impl Knowledge {
                 self.queries.push(name);
             }
         } else {
-            let clause = Clause::parse(line)?;
-            if self.clauses.iter().any(|other| other.id == clause.id) {
-                return Err(format!("duplicate id '{}'", clause.id));
-            }
-            self.clauses.push(clause);
+            self.insert(Clause::parse(line)?)?;
         }
         Ok(())
     }

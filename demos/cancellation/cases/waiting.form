@@ -1,2 +1,0 @@
-fact waiting_payment: paid | The payment service confirmed payment for order 42.
-fact waiting_warehouse: !shipped | In the waiting snapshot the warehouse confirms that order 42 has not shipped.

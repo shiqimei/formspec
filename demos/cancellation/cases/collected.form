@@ -1,2 +1,0 @@
-fact collected_payment: paid | The payment service confirmed payment for order 42.
-fact collected_carrier: shipped | In the collected snapshot the carrier confirms pickup of order 42.

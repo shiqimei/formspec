@@ -2,6 +2,9 @@
   "name": "Demos",
   "src": "build",
   "mounts": {
-    "FormSpec": "../theory"
-  }
+    "FormSpec": "../theory",
+    "std": "../../rattle/antt/lib",
+    "native": "../../rattle/antt/lib/native"
+  },
+  "native-extensions": ["nat"]
 }

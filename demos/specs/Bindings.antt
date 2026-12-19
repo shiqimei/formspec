@@ -2,8 +2,7 @@ from Prim.Native.Nat use ℕ
 use Rattle.decisions.specs.Cancellation
 use Rattle.decisions.specs.Delivery
 use Rattle.decisions.specs.Release
-from native.Bool use leb, ltb
-from std.Bool use Bool, not
+from std.Bool use Bool
 
 abbrev pub can_cancel : Bool → Bool → Bool → Bool → Bool × Bool
 can_cancel paid waiting pickup empty = Cancellation.answer_can_cancel (record {
@@ -14,14 +13,13 @@ can_cancel paid waiting pickup empty = Cancellation.answer_can_cancel (record {
 })
 
 abbrev pub free_delivery : Bool → Bool → ℕ → Bool × Bool
-free_delivery domestic plus cents = Delivery.answer_free_delivery (record {
-  pos_domestic = domestic;
-  neg_domestic = not domestic;
-  pos_plus_member = plus;
-  neg_plus_member = not plus;
-  pos_subtotal_at_least_5000 = leb 5000 cents;
-  neg_subtotal_at_least_5000 = ltb cents 5000;
-})
+free_delivery domestic plus cents =
+    let order : Delivery.Order = record {
+      subtotal = cents;
+      domestic = domestic;
+      plus_member = plus;
+    } in
+    (Delivery.free_delivery order, Delivery.charge_delivery order)
 
 abbrev pub may_deploy : Bool → Bool → Bool → Bool → Bool × Bool
 may_deploy approved waiver passed frozen = Release.answer_may_deploy (record {

@@ -1,3 +1,0 @@
-fact below_destination: domestic | The below basket has a domestic destination.
-fact below_membership: !plus_member | The customer for the below basket is not a Plus member.
-fact below_subtotal: !subtotal_at_least_5000 | The below basket subtotal of 4,999 cents is below the threshold of 5,000 cents.

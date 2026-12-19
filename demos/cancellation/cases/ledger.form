@@ -1,3 +1,0 @@
-fact ledger_payment: paid | The payment service confirmed payment for order 42.
-fact ledger_search: !dispatch_in_ledger | In the ledger snapshot the order ledger has no dispatch entry for order 42.
-suggest complete_ledger: !dispatch_in_ledger -> !shipped | The integration team has never confirmed that every shipment appears in the ledger immediately.
